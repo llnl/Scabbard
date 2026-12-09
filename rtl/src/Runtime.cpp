@@ -240,18 +240,18 @@ namespace scabbard {
     // << ========================================================================================== >> 
 
     namespace device {
-      std::size_t DeviceTracker::BUFFER_SIZE = SCABBARD_DEVICE_TRACKER_BUFF_DEFAULT_SIZE;
+      std::size_t ScabbardDeviceTracker::BUFFER_SIZE = SCABBARD_DEVICE_TRACKER_BUFF_DEFAULT_SIZE;
 
       __host__
-      inline size_t DeviceTracker::getAllocSizeBytes()
+      inline size_t ScabbardDeviceTracker::getAllocSizeBytes()
       {
-        return sizeof(DeviceTracker) + DeviceTracker::getBuffAllocSizeBytes();
+        return sizeof(ScabbardDeviceTracker) + ScabbardDeviceTracker::getBuffAllocSizeBytes();
       }
 
       __host__
-      inline size_t DeviceTracker::getBuffAllocSizeBytes()
+      inline size_t ScabbardDeviceTracker::getBuffAllocSizeBytes()
       {
-        return (size_t)((sizeof(TraceData)*(DeviceTracker::BUFFER_SIZE+3ull))/*/((size_t)__WORDSIZE/8ull)*/);
+        return (size_t)((sizeof(TraceData)*(ScabbardDeviceTracker::BUFFER_SIZE+3ull))/*/((size_t)__WORDSIZE/8ull)*/);
       }
     } //?namespace device
   

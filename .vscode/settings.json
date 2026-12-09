@@ -139,6 +139,7 @@
         "ASYNCQUEUE",
         "atomicrmw",
         "Bitcode",
+        "CESO",
         "DESYNC",
         "dpid",
         "endregion",

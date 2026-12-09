@@ -34,12 +34,17 @@
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Metadata.h>
+#include "llvm/IR/DebugInfo.h"
 #include <llvm/IR/DebugInfoMetadata.h>
+#include "llvm/IR/DIBuilder.h"
 #include <llvm/Support/Casting.h>
 #include <llvm/Support/Debug.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Transforms/Utils/Cloning.h>
 #include <llvm/Transforms/Utils/ModuleUtils.h>
+#include "llvm/Transforms/Utils/BasicBlockUtils.h"
+#include "llvm/IR/Verifier.h"
+#include "llvm/IR/CFG.h"
 // #include <llvm/Transforms/Utils/Cloning.h>
 
 #include <unordered_set>
@@ -222,51 +227,6 @@ private:
 };
 
 
-/// @brief Class for standard design decisions common to all Scabbard Instrumentation passes
-class IScabbardInstrPass {
-
-  /// @brief get the ctor's or dtors from the specifed global variable
-  /// @param G_torArr global variable containing the array to extract global ctors or dtors from.
-  void collect_tors(const GlobalVariable* G_torArr) {
-    if (const auto* val = dyn_cast_or_null<ConstantArray>(G_torArr->getInitializer())) {
-      for (const auto& _entry : val->operands()) 
-        if (const auto* entry = dyn_cast_or_null<ConstantStruct>(_entry.get())) {
-          if (const auto _torFn = dyn_cast_or_null<Function>(entry->getAggregateElement(1u))) {
-            Module_tors.insert(_torFn);
-          }
-      }
-    }
-  }
-
-protected:
-  /// @brief set of all ctors and dtors in the module for quick reference
-  std::set<const Function*> Module_tors;
-
-public:
-  /// @brief Produce a string for log/error messages that gives the source file and location in 
-  ///        \c `\"<filepath>\":<line>,<col>` format
-  /// @param I instruction to get the location for
-  /// @return \c std::string - the formatted location string for log/error messages
-  static inline Twine getLocStr(const Instruction& I);
-
-  /// @brief Produce a string for log/error messages that gives the source file and location in 
-  ///        \c `\"<filepath>\":<line>,<col>` format
-  /// @param V possible instruction to get the location for but still referenced as a \c Value
-  /// @return \c std::string - the formatted location string for log/error messages
-  static inline Twine getLocStr(const Value* V);
-
-  /// @brief The general kind of memory space of a pointer type in a AMD Device.
-  using PtrOrigin = scabbard::InstrData;
-
-  IScabbardInstrPass(Module& M) {
-    if (const auto ctors = M.getGlobalVariable("llvm.global_ctors")) { collect_tors(ctors); }
-    if (const auto dtors = M.getGlobalVariable("llvm.global_dtors")) { collect_tors(dtors); }
-  }
-  IScabbardInstrPass() = delete;
-
-};
-
-
 /// @brief A helper class that holds a reference to the module the pass is working on 
 ///        and some commonly used types for easy access.
 class IRHelper {
@@ -283,6 +243,8 @@ protected:
   PointerType* const LocDataTy = nullptr;
   /// @brief a handy pointer to the oft used IR Integer Type for the RTL's exta info (size_t/uint64_t) type.
   IntegerType* const ExtraDataTy = nullptr;
+  /// @brief a handy pointer the oft used IR pointer type for uintptr_t.
+  IntegerType* const uIntPtrTy = nullptr;
   /// @brief a handy pointer to the oft used IR Integer Type unsigned 64-bit.
   IntegerType* const u64Ty = nullptr;
   /// @brief a handy pointer to the oft used IR Integer Type unsigned 32-bit.
@@ -300,10 +262,12 @@ public:
     TraceDataTy(IntegerType::get(M.getContext(), sizeof(InstrData)*8)),
     LocDataTy(PointerType::get(M.getContext(), 0ull)),
     ExtraDataTy(IntegerType::get(M.getContext(), 64u)),
+    uIntPtrTy(IntegerType::get(M.getContext(), M.getDataLayout().getPointerSizeInBits())),
     u64Ty(IntegerType::get(M.getContext(), 64u)),
     u32Ty(IntegerType::get(M.getContext(), 32u)),
     u8Ty(IntegerType::get(M.getContext(), 8u)),
-    DTTy(u64Ty),
+    DTTy(uIntPtrTy),
+    DT_EAC({DTTy,"scabbard.rtl.dt",0u,AttributeSet(),findPtrToDebugTypeByName(M,"ScabbardDeviceTracker")}),
     UserCallbackDataWrapperTy(StructType::create(M.getContext(),
           std::array<Type*,2u>{PtrTy, PtrTy},
           "scabbard.instr.userCallbackDataWrapperTy",
@@ -311,16 +275,99 @@ public:
     {}
 
   friend class MetadataHandler;
+
+  /// @brief Collection of options for adding an additional argument to a Fn using
+  ///        `IRHelper::cloneWithAdditionalArg(llvm::Function& F, const IRHelper::ExtraArgConfig& P)`
+  struct ExtraArgConfig {
+    Type *Ty;
+    std::string Name;
+    /// @brief `0u` = first, `UINT_MAX` = last
+    unsigned Index = 0u;       
+    /// @brief e.g. `noundef`; `empty by default`   
+    AttributeSet Attrs;
+    DIType* DITy = nullptr; // null + pointer Ty => synthesized artificial `void *`;
+                            // null + non-pointer Ty => debug info is not patched
+    Argument* getArg(Function* F) const;
+    Argument* getArg(Function& F) const;    
+  };
+  const ExtraArgConfig DT_EAC;
+
+  struct DebugPatch {
+    DenseMap<DISubprogram *, unsigned> FirstShiftedArg;                 // SP -> first renumbered arg number
+    DenseMap<DISubprogram *, SmallVector<DILocalVariable *, 1u>> NewVars;
+    DenseSet<DILocalVariable *> NewVarSet;                              // never renumber these
+    DenseMap<DILocalVariable *, DILocalVariable *> Remap;               // old param var -> renumbered var
+  };
   
-  protected:
   void setDebugLoc(Instruction* i, const Instruction& I) const;
   void setDebugLoc(Instruction* i, const Instruction* I) const { setDebugLoc(i,*I); }
-  Function* cloneWithTrailingArg(Function &F, Type* T, const Twine& arg_name) const;
-  void insertHandlingInvokes(CallInst* ci, CallBase& CB, bool InsertBefore=false) const;
-  CallBase* addArgumentToCallBase(CallBase *CB, FunctionCallee Fn, Value *NewArg) const;
+  void insertAroundCallBase(CallInst* ci, CallBase& CB, LoopInfo& LI, DominatorTree& DT, 
+                            bool InsertBefore=false, bool InsertInFailPaths=false) const;
+  static Function* cloneWithTrailingArg(Function &F, Type* T, const Twine& arg_name);
+  static CallBase* addTrailingArgToCall(CallBase* CB, FunctionCallee Fn, Value* NewArg);
+  static Function* cloneWithExtraArg(Function &F, const ExtraArgConfig& EAC, DebugPatch* DP=nullptr);
+  static void finishDebugPatch(Module &M, DebugPatch &DP);
+  static CallInst* rebuildCallWithExtraArg(CallBase& CB, FunctionCallee Fn, Value *NewArg, const ExtraArgConfig& EAC);
+  static DIType* findDebugTypeByName(Module &M, StringRef TargetName);
+  /// Finds the DIDerivedType representing a pointer to `TargetTypeName` (e.g., "MyStruct")
+  static DIType* findPtrToDebugTypeByName(Module &M, StringRef TargetTypeName);
+  /// @brief Produce a string for log/error messages that gives the source file and location in 
+  ///        \c `\"<filepath>\":<line>,<col>` format
+  /// @param I instruction to get the location for
+  /// @return \c std::string - the formatted location string for log/error messages
+  static inline std::string getLocStr(const Instruction& I);
+  /// @brief Produce a string for log/error messages that gives the source file and location in 
+  ///        \c `\"<filepath>\":<line>,<col>` format
+  /// @param V possible instruction to get the location for but still referenced as a \c Value
+  /// @return \c std::string - the formatted location string for log/error messages
+  static inline std::string getLocStr(const Value* V);
+private:
+  static void patchSubprogram(Function &NF, const ExtraArgConfig &P, unsigned Idx, DebugPatch &DP);
+  static AttributeList insertParamAttrs(LLVMContext &C, AttributeList OA,
+                                          unsigned NOld, unsigned Idx, AttributeSet New);
   // ConstantInt* getConstInt(const IntegerType* Ty, uint64_t val) const {
   //   return ConstantInt::get((Type*)Ty, APInt(val,Ty->getBitWidth()));
   // }
+};
+
+
+/// @brief Class for standard design decisions common to all Scabbard Instrumentation passes
+class IScabbardInstrPass : public IRHelper {
+
+  /// @brief get the ctor's or dtors from the specifed global variable
+  /// @param G_torArr global variable containing the array to extract global ctors or dtors from.
+  void collect_tors(const GlobalVariable* G_torArr) {
+    if (const auto* val = dyn_cast_or_null<ConstantArray>(G_torArr->getInitializer())) {
+      for (const auto& _entry : val->operands()) 
+        if (const auto* entry = dyn_cast_or_null<ConstantStruct>(_entry.get())) {
+          if (const auto _torFn = dyn_cast_or_null<Function>(entry->getAggregateElement(1u))) {
+            Module_tors.insert(_torFn);
+          }
+      }
+    }
+  }
+
+protected:
+
+  /// @brief The target triple to reference for OS and Arch variations on the host.
+  const Triple TARGET_TRIPLE;
+
+  /// @brief set of all ctors and dtors in the module for quick reference
+  std::set<const Function*> Module_tors;
+
+public:
+
+  /// @brief The general kind of memory space of a pointer type in a AMD Device.
+  using PtrOrigin = scabbard::InstrData;
+
+  IScabbardInstrPass(Module& M, const Triple& TT)
+    : IRHelper(M), TARGET_TRIPLE(TT)
+  {
+    if (const auto ctors = M.getGlobalVariable("llvm.global_ctors")) { collect_tors(ctors); }
+    if (const auto dtors = M.getGlobalVariable("llvm.global_dtors")) { collect_tors(dtors); }
+  }
+  IScabbardInstrPass() = delete;
+
 };
 
 
@@ -336,7 +383,7 @@ public:
 ///        Finally it will modify global variable allocations to
 ///        contain shadow memory.
 ///
-class IScabbardHostPass : public IScabbardInstrPass, public IRHelper {
+class IScabbardHostPass : public IScabbardInstrPass {
 
   bool run(Function& F, FunctionAnalysisManager& FAM) {
     // prevent instrumenting functions that should not be instrumented
@@ -358,9 +405,6 @@ class IScabbardHostPass : public IScabbardInstrPass, public IRHelper {
   inline void registerGlobalVarsInUnifiedMemory(const Module& M);
 
 protected:
-
-  /// @brief The target triple to reference for OS and Arch variations on the host.
-  const Triple _Triple;
 
   /// @brief A struct used to organize all of the Code and IR elements of 
   ///        Scabbard's RTL into one place.
@@ -463,7 +507,7 @@ protected:
   /// @param InstrContext The metadata about where the memory is located and what actions are being done on it.
   /// @param ExtraData If the use of an extra data variant of a scabbard RTL fn should be used. 
   /// @return if the instrumentation actually took place.
-  inline bool instrumentInScabbardFunc(LoopInfo& LI, Instruction& I, 
+  inline bool instrumentInScabbardFunc(LoopInfo& LI, DominatorTree& DT, Instruction& I, 
                                         Value* Ptr, const InstrData InstrContext,
                                         Value* ExtraData=nullptr);
 
@@ -474,8 +518,8 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param Load the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  virtual bool instrumentLoadInst(LoopInfo& LI, LoadInst& Load) {
-    return instrumentInScabbardFunc(LI, Load, Load.getPointerOperand(), 
+  virtual bool instrumentLoadInst(LoopInfo& LI, DominatorTree& DT, LoadInst& Load) {
+    return instrumentInScabbardFunc(LI, DT, Load, Load.getPointerOperand(), 
                                     InstrData::ON_CPU | InstrData::READ 
                                     | (Load.isAtomic() ? InstrData::ATOMIC : InstrData::NO));
   }
@@ -486,8 +530,8 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param Store the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  virtual bool instrumentStoreInst(LoopInfo& LI, StoreInst& Store) {
-    return instrumentInScabbardFunc(LI, Store, Store.getPointerOperand(),
+  virtual bool instrumentStoreInst(LoopInfo& LI, DominatorTree& DT, StoreInst& Store) {
+    return instrumentInScabbardFunc(LI, DT, Store, Store.getPointerOperand(),
                                     InstrData::ON_CPU | InstrData::WRITE 
                                     | (Store.isAtomic() ? InstrData::ATOMIC : InstrData::NO));
   }
@@ -498,8 +542,8 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param RMW the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  virtual bool instrumentAtomicRMWInst(LoopInfo& LI, AtomicRMWInst& RMW) {
-    return instrumentInScabbardFunc(LI, RMW, RMW.getPointerOperand(), 
+  virtual bool instrumentAtomicRMWInst(LoopInfo& LI, DominatorTree& DT, AtomicRMWInst& RMW) {
+    return instrumentInScabbardFunc(LI, DT, RMW, RMW.getPointerOperand(), 
                                     InstrData::ON_CPU | InstrData::READ 
                                     | InstrData::WRITE | InstrData::ATOMIC);
   }
@@ -510,8 +554,8 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param CXC the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  virtual bool instrumentCmpXChgInst(LoopInfo& LI, AtomicCmpXchgInst& CXC) {
-    return instrumentInScabbardFunc(LI, CXC, CXC.getPointerOperand(),
+  virtual bool instrumentCmpXChgInst(LoopInfo& LI, DominatorTree& DT, AtomicCmpXchgInst& CXC) {
+    return instrumentInScabbardFunc(LI, DT, CXC, CXC.getPointerOperand(),
                                     InstrData::ON_CPU | InstrData::WRITE 
                                     | InstrData::READ | InstrData::ATOMIC);
   }
@@ -522,7 +566,7 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param Fence the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  // bool instrumentFenceInst(LoopInfo& LI, FenceInst& Fence) override {}
+  // bool instrumentFenceInst(LoopInfo& LI, DominatorTree& DT, FenceInst& Fence) override {}
 
   /// @brief When a call instruction is found in a fn this is called.
   ///        It will decide if the Fn is worth instrumenting
@@ -530,7 +574,7 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param Call the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  virtual bool instrumentCallInst(LoopInfo& LI, CallInst& Call) { return false; } // not used, replaced with a definition based approach
+  virtual bool instrumentCallInst(LoopInfo& LI, DominatorTree& DT, CallInst& Call) { return false; } // not used, replaced with a definition based approach
 
   /// @brief Look at all the calls to GPU Driver API functions and handle them as needed.
   /// @param M The module to search in 
@@ -580,7 +624,7 @@ protected:
   ///        Create virtual overrides for other Target Arch OS configs.
   /// @param M the module to work in.
   /// @return \c bool - if any changes were made to \param M
-  virtual bool instrumentScabbardClose(Module& M) const {
+  virtual bool instrumentScabbardClose(Module& M) const { //TODO figure out how this get's broken
     bool changed = false;
     if (Function* exitFn = M.getFunction("exit")) {
         for (auto user : exitFn->users())
@@ -591,19 +635,25 @@ protected:
               changed = true;
             }
     }
+    errs() << "\n[scabbard.instr.host.ScabClose:DBG] finished exit()'s";
     if (auto mainFn = dyn_cast_or_null<Function>(M.getFunction("main"))) {
+      errs() << "\n[scabbard.instr.host.ScabClose:DBG] @main() found"; //DEBUG
+      if (verifyFunction(*mainFn, &errs())) errs() << "\n[scabbard.instr.host.ScabClose:DBG] main function is invalid"; //DEBUG
       SmallVector<ReturnInst*> Returns;
       for (auto& I : instructions(mainFn))
         if (auto* RI = dyn_cast<ReturnInst>(&I)) {
           Returns.push_back(RI);
         }
+      errs() << "\n[scabbard.instr.host.ScabClose:DBG] collected main()'s return's";//DEBUG
       for (auto* RI : Returns) {
         auto ci = CallInst::Create(ScabbardRTL.scabbard_close, "", RI);
         setDebugLoc(ci,RI);
       }
       if (not Returns.empty())
         changed = true;
+      // errs() << "\n[scabbard.instr.host.ScabClose:DBG] finished main()'s return's";//DEBUG
     }
+    errs() << "\n[scabbard.instr.host.ScabClose:DBG] finished instrumenting in ScabbardClose()";//DEBUG
     return changed;
   }
 
@@ -612,8 +662,7 @@ public:
 
   IScabbardHostPass() = delete;
   IScabbardHostPass(Module& M, const Triple& Triple_) : 
-    IScabbardInstrPass(M), IRHelper(M), 
-    _Triple(Triple_) 
+    IScabbardInstrPass(M, Triple_)
     {}
     
   /// @brief Mostly just a Fn to keep programers from using the base host version of the pass rather
@@ -627,7 +676,7 @@ public:
   /// @param MAM the analysis manager for above module.
   /// @return \c bool - if the module was modified.
   virtual bool run(Module& M, ModuleAnalysisManager& MAM) final {
-    errs() << "\n[scabbard.instr.host:INFO] Instrumenting: \"" << M.getSourceFileName() << "\"\n"; //DEBUG
+    errs() << "\n[scabbard.instr.host:INFO] Instrumenting: \"" << M.getSourceFileName() << "\"\n";
     errs() << "\n\n[scabbard.instr.host:DBG] Module written to: \"" << _DBG::write_module_to_file(M,"host.preInstr") << "\"\n\n"; //DEBUG
 
     // initialize metadata object and get a copy of the temp global variable for storing the metadata in.
@@ -663,6 +712,7 @@ public:
       }
     } else 
       changed |= true;
+    errs() << "\n\n[scabbard.instr.host:DBG] tmp Module written to: \"" << _DBG::write_module_to_file(M,"host.postInstr") << "\"\n\n"; //DEBUG
     if (not instrumentScabbardClose(M)) {
       if (Function* close = dyn_cast_or_null<Function>(ScabbardRTL.scabbard_close.getCallee())) {
         close->eraseFromParent();
@@ -683,17 +733,17 @@ class ScabbardHostPassHip : public IScabbardHostPass {
   /// @brief Load up the API Instrumenters into \c IScabbardHostPass::APIInstrumenters
   void registerAPIInstrumenters();
 protected:
-  CallInst* CreateRTLCall(CallBase& CB, const InstrData data, 
+  CallInst* CreateRTLCall(CallBase& CB, FunctionAnalysisManager& FAM, const InstrData data, 
                           Value* Ptr, const bool InsertBefore=true);
-  CallInst* CreateRTLCallEx(CallBase& CB, const InstrData data, Value* Ptr, 
+  CallInst* CreateRTLCallEx(CallBase& CB, FunctionAnalysisManager& FAM, const InstrData data, Value* Ptr, 
                             Value* Extra, const bool InsertBefore=true);
-  bool APIInstr_Alloc(CallBase& CB, const InstrData Data);
+  bool APIInstr_Alloc(CallBase& CB, FunctionAnalysisManager& FAM, const InstrData Data);
   bool APIInstr_Memcpy(CallBase& CB, FunctionAnalysisManager& FAM, const uint CopyDir,
                        Value* Stream=nullptr, const bool IsAsync=false);
   bool APIInstr_Unsupported(const CallInst& CB, const StringRef APIName) const;
-  bool APIInstr_LaunchKernel(CallBase& CB);
-  AllocaInst* expand_param_args_alloc(const CallBase& CB, AllocaInst& alloc) const;
-  AllocaInst* create_or_expand_param_args_alloc(const CallBase& CB, Value* arg) const;
+  bool APIInstr_LaunchKernel(CallBase& LCB, FunctionAnalysisManager& FAM);
+  // AllocaInst* expand_param_args_alloc(const CallBase& CB, AllocaInst& alloc) const;
+  AllocaInst* create_or_expand_param_args_alloc(CallBase& CB, Value* arg) const;
   Constant* getBestLocIDForUserCallback(CallBase& RegCallbackCI);
   bool APIInstr_HostCallback(CallBase& CB);
   bool APIInstr_HostFnLaunch(CallBase& CB);
@@ -727,7 +777,7 @@ public:
 ///        Deriving classes will need to implement the following:
 ///        > TODO...
 ///
-class IScabbardDevicePass : public IScabbardInstrPass, public IRHelper {
+class IScabbardDevicePass : public IScabbardInstrPass {
 public:
   /* /// @brief The general kind of memory space of a pointer type in a AMD Device.
   typedef scabbard::InstrData PtrOrigin; */
@@ -779,7 +829,7 @@ protected:
 
 public:
   IScabbardDevicePass() = delete;
-  IScabbardDevicePass(Module& M) : IScabbardInstrPass(M), IRHelper(M) {}
+  IScabbardDevicePass(Module& M, const Triple& TT) : IScabbardInstrPass(M, TT) {}
 
 private:
   /// @brief Expand all defined functions to accept a pointer to a \c JobState object.
@@ -845,7 +895,7 @@ protected:
   /// @param ScabbardFn The Specific Scabbard RTL Fn to instrument in
   /// @param InstrContext The metadata about where the memory is located and what actions are being done on it.
   /// @return if the instrumentation actually took place.
-  inline bool instrumentInScabbardFunc(LoopInfo& LI, Instruction& I, Value* Ptr, 
+  inline bool instrumentInScabbardFunc(LoopInfo& LI, DominatorTree& DT, Instruction& I, Value* Ptr, 
                                        FunctionCallee& ScabbardFn, const InstrData InstrContext);
 
   /// @brief Create scabbard's module Constructor (ctor) function for the target arch.
@@ -877,7 +927,7 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param Load the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  virtual bool instrumentLoadInst(LoopInfo& LI, LoadInst& Load) = 0;
+  virtual bool instrumentLoadInst(LoopInfo& LI, DominatorTree& DT, LoadInst& Load) = 0;
 
   /// @brief When a store instruction is found in a fn this is called
   ///        (abstract, implementing classes must define).
@@ -886,7 +936,7 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param Store the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  virtual bool instrumentStoreInst(LoopInfo& LI, StoreInst& Store) = 0;
+  virtual bool instrumentStoreInst(LoopInfo& LI, DominatorTree& DT, StoreInst& Store) = 0;
 
   /// @brief When a atomicrmw instruction is found in a fn this is called
   ///        (abstract, implementing classes must define).
@@ -895,7 +945,7 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param RMW the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  virtual bool instrumentAtomicRMWInst(LoopInfo& LI, AtomicRMWInst& RMW) = 0;
+  virtual bool instrumentAtomicRMWInst(LoopInfo& LI, DominatorTree& DT, AtomicRMWInst& RMW) = 0;
 
   /// @brief When a cmpxchg instruction is found in a fn this is called
   ///        (abstract, implementing classes must define).
@@ -904,7 +954,7 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param CXC the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  virtual bool instrumentCmpXChgInst(LoopInfo& LI, AtomicCmpXchgInst& CXC) = 0;
+  virtual bool instrumentCmpXChgInst(LoopInfo& LI, DominatorTree& DT, AtomicCmpXchgInst& CXC) = 0;
 
   /// @brief When a fence instruction is found in a fn this is called
   ///        (abstract, implementing classes must define).
@@ -913,7 +963,7 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param Fence the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  virtual bool instrumentFenceInst(LoopInfo& LI, FenceInst& Fence) = 0;
+  virtual bool instrumentFenceInst(LoopInfo& LI, DominatorTree& DT, FenceInst& Fence) = 0;
 
   /// @brief When a call instruction is found in a fn this is called
   ///        (abstract, implementing classes must define).
@@ -922,7 +972,7 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param Call the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  virtual bool instrumentCallInst(LoopInfo& LI, CallInst& Call) = 0;
+  virtual bool instrumentCallInst(LoopInfo& LI, DominatorTree& DT, CallInst& Call) = 0;
 
   /// @brief When a GetELementPointer instruction is found in a fn this is called.
   ///        It will decide if the instruction is worth instrumenting
@@ -933,7 +983,7 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param GEP the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  virtual bool instrumentGEPInst(LoopInfo& LI, GetElementPtrInst& GEP) {
+  virtual bool instrumentGEPInst(LoopInfo& LI, DominatorTree& DT, GetElementPtrInst& GEP) {
     return false; // DEFAULT: do nothing
   }
 
@@ -945,7 +995,7 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param P2I the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  virtual bool instrumentPtrToIntInst(LoopInfo& LI, PtrToIntInst& P2I) {
+  virtual bool instrumentPtrToIntInst(LoopInfo& LI, DominatorTree& DT, PtrToIntInst& P2I) {
     llvm::errs() << "\n[scabbard.device:WARN] unsupported pointer arithmetic, Scabbard's results may be invalid: "
                  << P2I.getDebugLoc() << "\n";
     return false; // DEFAULT: do nothing
@@ -959,7 +1009,7 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param I2P the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  virtual bool instrumentIntToPtrInst(LoopInfo& LI, IntToPtrInst& I2P) {
+  virtual bool instrumentIntToPtrInst(LoopInfo& LI, DominatorTree& DT, IntToPtrInst& I2P) {
     llvm::errs() << "\n[scabbard.device:WARN] unsupported pointer arithmetic, Scabbard's results may be invalid: "
                  << I2P.getDebugLoc() << "\n";
     return false; // DEFAULT: do nothing
@@ -1099,12 +1149,35 @@ const std::unordered_set<std::string> IScabbardDevicePass::NO_INSTR_FNS{
 ///         Inherits most of it's functionality form it's parent interface \ref IScabbardDevicePass
 ///
 class ScabbardAMDDevicePass final : public IScabbardDevicePass {
-  /// @brief the integer associated with the shared address space on AMD GPUs.
-  const uint64_t SHARED_ADDRESS_SPACE = 3ul;
-
 public:
-  ScabbardAMDDevicePass(Module& M) 
-  : IScabbardDevicePass(M),
+  /// @brief the integer associated with the shared address space on AMD GPUs.
+  enum AddrSp : unsigned {
+    GENERIC_ADDRSPACE = 0u,
+    GLOBAL_ADDRSPACE = 1u,
+    SHARED_ADDRSPACE = 2u,
+    LOCAL_ADDRSPACE = 3u,
+    CONSTANT_ADDRSPACE = 4u
+  };
+
+  bool is_address_space_shared_with_host(unsigned addrSp) {
+    return is_address_space_shared_with_host((AddrSp)addrSp);
+  }
+  bool is_address_space_shared_with_host(AddrSp addrSp) {
+      switch (addrSp) {
+        case GENERIC_ADDRSPACE:
+        case GLOBAL_ADDRSPACE:
+        case CONSTANT_ADDRSPACE:
+          return true;
+        case SHARED_ADDRSPACE:
+        case LOCAL_ADDRSPACE:
+        default:
+          return false;
+      }
+    }
+
+
+  ScabbardAMDDevicePass(Module& M, const Triple& TT) 
+  : IScabbardDevicePass(M, TT),
     PtrDGTy(PointerType::get(M.getContext(), 1ull))
   {}
   ScabbardAMDDevicePass() = delete;
@@ -1118,7 +1191,7 @@ protected:
   ///        address space specified by the device vendor as shared memory.
   /// @param G the global variable.
   /// @return \c bool - if \c G is in the shared address space.
-  bool isSharedGlobal(const GlobalVariable& G) const override { return G.getAddressSpace() == SHARED_ADDRESS_SPACE; }
+  bool isSharedGlobal(const GlobalVariable& G) const override { return G.getAddressSpace() == AddrSp::SHARED_ADDRSPACE; }
 
   /// @brief Create scabbard's module Constructor (ctor) function for the target arch.
   ///         Return the function and the calling class will insert it into
@@ -1143,8 +1216,8 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param Load the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  bool instrumentLoadInst(LoopInfo& LI, LoadInst& Load) override {
-    return instrumentInScabbardFunc(LI, Load, Load.getPointerOperand(), 
+  bool instrumentLoadInst(LoopInfo& LI, DominatorTree& DT, LoadInst& Load) override {
+    return instrumentInScabbardFunc(LI, DT, Load, Load.getPointerOperand(), 
                                     ScabbardRTL.trace_append, 
                                     InstrData::ON_GPU | InstrData::READ 
                                     | (Load.isAtomic() ? InstrData::ATOMIC : InstrData::NO));
@@ -1156,8 +1229,8 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param Store the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  bool instrumentStoreInst(LoopInfo& LI, StoreInst& Store) override {
-    return instrumentInScabbardFunc(LI, Store, Store.getPointerOperand(), 
+  bool instrumentStoreInst(LoopInfo& LI, DominatorTree& DT, StoreInst& Store) override {
+    return instrumentInScabbardFunc(LI, DT, Store, Store.getPointerOperand(), 
                                     ScabbardRTL.trace_append, 
                                     InstrData::ON_GPU | InstrData::WRITE 
                                     | (Store.isAtomic() ? InstrData::ATOMIC : InstrData::NO));
@@ -1169,8 +1242,8 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param RMW the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  bool instrumentAtomicRMWInst(LoopInfo& LI, AtomicRMWInst& RMW) override {
-    return instrumentInScabbardFunc(LI, RMW, RMW.getPointerOperand(), 
+  bool instrumentAtomicRMWInst(LoopInfo& LI, DominatorTree& DT, AtomicRMWInst& RMW) override {
+    return instrumentInScabbardFunc(LI, DT, RMW, RMW.getPointerOperand(), 
                                     ScabbardRTL.trace_append, 
                                     InstrData::ON_GPU | InstrData::READ 
                                     | InstrData::WRITE | InstrData::ATOMIC);
@@ -1182,8 +1255,8 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param CXC the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  bool instrumentCmpXChgInst(LoopInfo& LI, AtomicCmpXchgInst& CXC) override {
-    return instrumentInScabbardFunc(LI, CXC, CXC.getPointerOperand(), 
+  bool instrumentCmpXChgInst(LoopInfo& LI, DominatorTree& DT, AtomicCmpXchgInst& CXC) override {
+    return instrumentInScabbardFunc(LI, DT, CXC, CXC.getPointerOperand(), 
                                     ScabbardRTL.trace_append, 
                                     InstrData::ON_GPU | InstrData::WRITE 
                                     | InstrData::READ | InstrData::ATOMIC);
@@ -1195,7 +1268,7 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param Fence the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  bool instrumentFenceInst(LoopInfo& LI, FenceInst& Fence) override { return false; }
+  bool instrumentFenceInst(LoopInfo& LI, DominatorTree& DT, FenceInst& Fence) override { return false; }
 
   /// @brief When a call instruction is found in a fn this is called.
   ///        It will decide if the Fn is worth instrumenting
@@ -1203,7 +1276,7 @@ protected:
   /// @param LI The loop info / analysis for the parent fn.
   /// @param Call the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
-  bool instrumentCallInst(LoopInfo& LI, CallInst& Call) override {
+  bool instrumentCallInst(LoopInfo& LI, DominatorTree& DT, CallInst& Call) override {
     //TODO figure out what calls to instrument
     return false;
   }
@@ -1215,21 +1288,21 @@ protected:
 // << ========================================================================================== >>
 
 
-inline Twine IScabbardInstrPass::getLocStr(const Instruction& I) {
+inline std::string IRHelper::getLocStr(const Instruction& I) {
   const DILocation& DLoc = *I.getDebugLoc();
-  return Twine("\"")
+  return (Twine("\"")
         + DLoc.getDirectory() + "/" + DLoc.getFilename() 
         + "\":" 
         + (Twine) DLoc.getLine()
         + ","
-        + (Twine) DLoc.getColumn();
+        + (Twine) DLoc.getColumn()).str();
 }
 
-inline Twine IScabbardInstrPass::getLocStr(const Value* V) {
+inline std::string IRHelper::getLocStr(const Value* V) {
   if (const Instruction* I = dyn_cast<Instruction>(V)) {
-    return IScabbardInstrPass::getLocStr(*I);
+    return getLocStr(*I);
   }
-  return Twine(V->getName());
+  return V->getName().str();
 }
 
 void IRHelper::setDebugLoc(Instruction* i, const Instruction& I) const {
@@ -1240,16 +1313,95 @@ void IRHelper::setDebugLoc(Instruction* i, const Instruction& I) const {
   }
 }
 
-void IRHelper::insertHandlingInvokes(CallInst* ci, CallBase& CB, bool InsertBefore) const {
+
+
+void IRHelper::insertAroundCallBase(CallInst* ci, CallBase& CB, LoopInfo& LI, DominatorTree& DT, 
+                                    bool InsertBefore, bool InsertInFailPaths) const {
   if (InsertBefore)
-    ci->insertBefore(&CB);
-  else if (InvokeInst* II = dyn_cast<InvokeInst>(&CB)) {
-    ci->insertBefore(II->getNormalDest()->getFirstNonPHI());
-  } else
-    ci->insertAfter(&CB);
+    return ci->insertBefore(&CB);
+
+  auto __insertAfterGoTo = [&](Instruction* I, BasicBlock* BB) -> BasicBlock* {
+    if (BB->hasNPredecessors(1u)) {
+      I->insertBefore(BB->getFirstInsertionPt());
+      return BB;
+    }
+    if (auto* LPI = BB->getLandingPadInst()) { // handle case ABI landing pad (usually from an invoke)
+      BasicBlock* NBB = BasicBlock::Create(I->getContext(), "isolated.unwind", BB->getParent(), BB);
+      IRBuilder<> Builder(NBB);
+      LandingPadInst *NLPI = cast<LandingPadInst>(LPI->clone());
+      Builder.Insert(NLPI);
+      Builder.Insert(I);
+      auto* BrI = dyn_cast<BranchInst>(LPI->getNextNode());
+      if (BrI && BrI->isUnconditional()) { // handle landingpad->br pattern (no body to copy)
+        BasicBlock* BrTarget = BrI->getSuccessor(0u);
+        Builder.CreateBr(BrTarget);
+        for (PHINode& PN : BrTarget->phis()) {
+          int Idx = PN.getBasicBlockIndex(BB);
+          if (Idx != -1) {
+            Value* IncVal = PN.getIncomingValue(Idx);
+            PN.addIncoming(((IncVal==LPI) ? NLPI : IncVal), NBB);
+          }
+        }
+      } else {
+        BasicBlock* BBBody = BB->splitBasicBlock(LPI->getNextNode(),BB->getName()+".body");
+        Builder.CreateBr(BBBody);
+      }
+      for (PHINode& PN : BB->phis()) {
+        int Idx = PN.getBasicBlockIndex(CB.getParent());
+        if (Idx != -1)
+          PN.addIncoming(PN.getIncomingValue(Idx), NBB);
+      }
+      return NBB;
+    }
+    errs() << "\n[scabbard.instr.irh.insertArCB.AfGT:DBG] BB has more than one use"; //DEBUG
+    auto* NBB = SplitCriticalEdge(CB.getParent(), BB, CriticalEdgeSplittingOptions(&DT,&LI));
+    if (not NBB)
+      return nullptr;
+    I->insertBefore(NBB->getFirstInsertionPt());
+    return NBB;
+  };
+
+  switch (CB.getOpcode()) {
+    case Instruction::Call:
+      return ci->insertAfter(&CB);
+    case Instruction::Invoke: {
+      auto* II = cast<InvokeInst>(&CB);
+      if (auto* NB = __insertAfterGoTo(ci,II->getNormalDest())) {
+        II->setNormalDest(NB);
+      }
+      if (not InsertInFailPaths) 
+        return;
+      errs() << "\n[scabbard.instr.irh.insertArCB:DBG] Invoke unwind"; //DEBUG
+      return; //DEBUG
+      auto* ci_clone = ci->clone();
+      auto* NB = __insertAfterGoTo(ci,II->getUnwindDest());
+      if (not NB) {
+        errs() << "\n[scabbard.instr.CB:ERR] failed to insert instrumentation after an InvokeInst. (loc: " << getLocStr(CB) << ')';
+      }
+      setDebugLoc(ci_clone,CB);
+      return;
+    }
+    case Instruction::CallBr: {
+      // errs() << "\n[scabbard.instr.irh.insertArCB:DBG] CallBr"; //DEBUG
+      auto* CBr = cast<CallBrInst>(&CB);
+      auto* NB = __insertAfterGoTo(ci,CBr->getDefaultDest());
+      if (not NB) {
+        errs() << "\n[scabbard.instr.CB:ERR] failed to insert instrumentation after a CallBr in its Default path.";
+      }
+      for (unsigned i=0u; i<CBr->getNumIndirectDests(); ++i) {
+        auto* ci_clone = ci->clone();
+        auto* NB = __insertAfterGoTo(ci_clone,CBr->getIndirectDest(i));
+        if (not NB) {
+          errs() << "\n[scabbard.instr.CB:ERR] failed to insert instrumentation after a CallBr in its i^th path (i=" << i << ")";
+        }
+        setDebugLoc(ci_clone,CB);
+      }
+      return;
+    }
+  }
 }
 
-Function* IRHelper::cloneWithTrailingArg(Function &F, Type* T, const Twine& ARG_NAME) const {
+Function* IRHelper::cloneWithTrailingArg(Function &F, Type* T, const Twine& ARG_NAME) {
   Module &M = *F.getParent();
   FunctionType *OT = F.getFunctionType();
   SmallVector<Type *> Ps(OT->param_begin(), OT->param_end());
@@ -1273,7 +1425,7 @@ Function* IRHelper::cloneWithTrailingArg(Function &F, Type* T, const Twine& ARG_
   return NF;                           // caller handles RAUW/erase
 }
 
-CallBase* IRHelper::addArgumentToCallBase(CallBase* CB, FunctionCallee Fn, Value* NewArg) const {
+CallBase* IRHelper::addTrailingArgToCall(CallBase* CB, FunctionCallee Fn, Value* NewArg) {
     SmallVector<Value*> Args(CB->arg_begin(), CB->arg_end());
     Args.push_back(NewArg);
 
@@ -1294,8 +1446,203 @@ CallBase* IRHelper::addArgumentToCallBase(CallBase* CB, FunctionCallee Fn, Value
     return NewCB;
 }
 
+DIType* IRHelper::findDebugTypeByName(Module &M, StringRef TargetName) {
+  DebugInfoFinder Finder;
+  Finder.processModule(M);
+
+  for (DIType *T : Finder.types()) {
+    if (T->getName() == TargetName) {
+      // Skip forward declarations if you need the full member layout
+      if (T->isForwardDecl())
+        continue;
+      return T;
+    }
+  }
+  return nullptr;
+}
+
+/// Finds the DIDerivedType representing a pointer to `TargetTypeName` (e.g., "MyStruct")
+DIType* IRHelper::findPtrToDebugTypeByName(Module &M, StringRef TargetTypeName) {
+  DebugInfoFinder Finder;
+  Finder.processModule(M);
+
+  for (DIType* T : Finder.types())
+    // 1. Check if the DIType is a pointer (DIDerivedType with DW_TAG_pointer_type)
+    if (auto *Derived = dyn_cast<DIDerivedType>(T)) {
+      if (Derived->getTag() == dwarf::DW_TAG_pointer_type) {
+        
+        // 2. Get the pointee (base) type
+        DIType* BaseType = Derived->getBaseType();
+        if (!BaseType) continue;
+
+        // 3. Unwrap qualifiers/typedefs if needed (e.g., const MyStruct* or typedef)
+        while (auto *BaseDerived = dyn_cast_or_null<DIDerivedType>(BaseType)) {
+          if (BaseDerived->getTag() == dwarf::DW_TAG_const_type ||
+              BaseDerived->getTag() == dwarf::DW_TAG_volatile_type ||
+              BaseDerived->getTag() == dwarf::DW_TAG_typedef) {
+            BaseType = BaseDerived->getBaseType();
+          } else 
+            break;
+        }
+
+        // 4. Match against the type's source-level name
+        if (BaseType && BaseType->getName() == TargetTypeName)
+          return Derived; // Found the pointer DIType!
+      }
+    }
+  return findDebugTypeByName(M,"unsigned long long");
+}
+
+AttributeList IRHelper::insertParamAttrs(LLVMContext &C, AttributeList OA,
+                                      unsigned NOld, unsigned Idx, AttributeSet New) {
+  SmallVector<AttributeSet> PA;
+  for (unsigned i = 0; i <= NOld; ++i) {
+    if (i == Idx) PA.push_back(New);
+    if (i < NOld) PA.push_back(OA.getParamAttrs(i));
+  }
+  return AttributeList::get(C, OA.getFnAttrs(), OA.getRetAttrs(), PA);
+}
+
+void IRHelper::patchSubprogram(Function &NF, const ExtraArgConfig &EAC, unsigned Idx, DebugPatch &DP) {
+  DISubprogram *SP = NF.getSubprogram();
+  if (!SP || !SP->isDistinct()) return;                   // no -g, or a declaration
+  Module &M = *NF.getParent();
+  DIBuilder DIB(M, /*AllowUnresolved=*/false);
+
+  DIType *DITy = EAC.DITy;
+  if (!DITy) {
+    auto *PT = dyn_cast<PointerType>(EAC.Ty);
+    if (!PT) return;
+    unsigned Bits = M.getDataLayout().getPointerSizeInBits(PT->getAddressSpace());
+    DITy = DIB.createArtificialType(DIB.createPointerType(nullptr, Bits, Bits));
+  }
+
+  // 1. Subroutine type: slot 0 is the return type, params follow.
+  DISubroutineType *OT = SP->getType();
+  SmallVector<Metadata *> Ts(OT->getTypeArray().begin(), OT->getTypeArray().end());
+  if (Ts.empty()) Ts.push_back(nullptr);
+  bool VarArg = Ts.size() > 1 && Ts.back() == nullptr;    // trailing null means "..."
+  size_t Pos = std::min<size_t>(1 + Idx, Ts.size() - (VarArg ? 1 : 0));
+  Ts.insert(Ts.begin() + Pos, DITy);
+  SP->replaceType(DIB.createSubroutineType(DIB.getOrCreateTypeArray(Ts),
+                                           OT->getFlags(), OT->getCC()));
+
+  // 2. New variable + value record at function entry.
+  unsigned NewArgNo = Idx + 1;
+  auto *Var = DIB.createParameterVariable(SP, EAC.Name, NewArgNo, SP->getFile(),
+                                          SP->getLine(), DITy,
+                                          /*AlwaysPreserve=*/false, DINode::FlagArtificial);
+  DP.NewVars[SP].push_back(Var);
+  DP.NewVarSet.insert(Var);
+  DP.FirstShiftedArg[SP] = NewArgNo;                      // old arg k >= NewArgNo becomes k+1
+
+  auto *Loc = DILocation::get(M.getContext(), SP->getScopeLine() ? SP->getScopeLine() : SP->getLine(), 0, SP);
+  DIB.insertDbgValueIntrinsic(NF.getArg(Idx), Var, DIB.createExpression(), Loc,
+                              &*NF.getEntryBlock().getFirstInsertionPt());
+}
+
+void IRHelper::finishDebugPatch(Module &M, DebugPatch &DP) {
+  if (DP.FirstShiftedArg.empty()) return;
+
+  auto Fix = [&](DILocalVariable *V) -> DILocalVariable * {
+    if (!V || !V->getArg() || DP.NewVarSet.count(V)) return V;
+    auto *SP = V->getScope()->getSubprogram();
+    auto It = DP.FirstShiftedArg.find(SP);
+    if (It == DP.FirstShiftedArg.end() || V->getArg() < It->second) return V;
+    auto [RI, New] = DP.Remap.try_emplace(V, nullptr);
+    if (New) {
+      DIBuilder DIB(M, false);
+      RI->second = DIB.createParameterVariable(V->getScope(), V->getName(), V->getArg() + 1u,
+                                               V->getFile(), V->getLine(), V->getType(),
+                                               false, V->getFlags(),
+                                               V->getDWARFMemorySpace(), V->getAnnotations());
+    }
+    return RI->second;
+  };
+
+  for (Function &F : M)
+    for (BasicBlock &BB : F)
+      for (Instruction &I : BB) {
+        if (auto *DVI = dyn_cast<DbgVariableIntrinsic>(&I))             // intrinsic form
+          DVI->setVariable(Fix(DVI->getVariable()));
+        for (DbgVariableRecord &R : filterDbgVars(I.getDbgRecordRange())) // record form (LLVM 19+)
+          R.setVariable(Fix(R.getVariable()));
+      }
+
+  // retainedNodes: substitute renumbered vars, then append the new arg variables.
+  DIBuilder DIB(M, false);
+  for (auto &[SP, NewVars] : DP.NewVars) {
+    SmallVector<Metadata *> Nodes;
+    for (Metadata *N : SP->getRetainedNodes())
+      Nodes.push_back(isa<DILocalVariable>(N) ? Fix(cast<DILocalVariable>(N)) : N);
+    for (DILocalVariable *V : NewVars) Nodes.push_back(V);
+    SP->replaceRetainedNodes(DIB.getOrCreateArray(Nodes));
+  }
+}
+
+Function* IRHelper::cloneWithExtraArg(Function &F, 
+                                      const IRHelper::ExtraArgConfig& EAC,
+                                      IRHelper::DebugPatch* DP) {
+  Module &M = *F.getParent();
+  FunctionType *OT = F.getFunctionType();
+  unsigned NOld = OT->getNumParams();
+  unsigned Idx = std::min(EAC.Index, NOld);
+
+  SmallVector<Type *> Ps(OT->param_begin(), OT->param_end());
+  Ps.insert(Ps.begin() + Idx, EAC.Ty);                       // works when Ps is empty
+  auto *NT = FunctionType::get(OT->getReturnType(), Ps, OT->isVarArg());
+
+  Function *NF = Function::Create(NT, F.getLinkage(), F.getAddressSpace(), "", &M);
+  NF->copyAttributesFrom(&F);                              // CC, visibility, align, fn attrs
+  NF->setAttributes(insertParamAttrs(M.getContext(), F.getAttributes(), NOld, Idx, EAC.Attrs)); // after the copy
+  NF->setComdat(F.getComdat());
+
+  SmallVector<std::pair<unsigned, MDNode *>> MDs;
+  F.getAllMetadata(MDs);
+  for (auto &[K, N] : MDs)
+    if (K != LLVMContext::MD_dbg) NF->addMetadata(K, *N);
+  if (DISubprogram *SP = F.getSubprogram()) { F.setSubprogram(nullptr); NF->setSubprogram(SP); }
+
+  NF->takeName(&F);                                        // same symbol
+  NF->splice(NF->begin(), &F);                             // move the body
+  for (unsigned i = 0u, j = 0u; i < NOld; ++i, ++j) {        // skip over the new slot
+    if (j == Idx) ++j;
+    Argument *OA = F.getArg(i), *NA = NF->getArg(j);
+    NA->takeName(OA);
+    OA->replaceAllUsesWith(NA);
+  }
+  NF->getArg(Idx)->setName(EAC.Name);
+  if (DP) patchSubprogram(*NF, EAC, Idx, *DP);
+  NF->addFnAttr("scabbard.instr.extended");                // idempotence marker
+  return NF;                                               // caller rewrites calls, RAUWs, erases F
+}
+
+CallInst* IRHelper::rebuildCallWithExtraArg(CallBase& CB, FunctionCallee NF, Value* Extra, const IRHelper::ExtraArgConfig& EAC) {
+  unsigned Idx = std::min<unsigned>(EAC.Index, NF.getFunctionType()->getNumParams() - 1u);
+  SmallVector<Value *> Args(CB.args());
+  Args.insert(Args.begin() + Idx, Extra);
+  SmallVector<OperandBundleDef> Bundles;
+  CB.getOperandBundlesAsDefs(Bundles);
+  auto *NC = CallInst::Create(NF, Args, Bundles, "", CB.getIterator());
+  NC->setCallingConv(CB.getCallingConv());
+  NC->setAttributes(insertParamAttrs(CB.getContext(), CB.getAttributes(), CB.arg_size(), Idx, AttributeSet()));
+  NC->copyMetadata(CB);                                    // includes !dbg
+  if (auto *OC = dyn_cast<CallInst>(&CB)) NC->setTailCallKind(OC->getTailCallKind());
+  NC->takeName(&CB);
+  CB.replaceAllUsesWith(NC);
+  CB.eraseFromParent();
+  return NC;                                               // invoke is not handled; diagnose it
+}
+
+Argument* IRHelper::ExtraArgConfig::getArg(Function* NF) const { return getArg(*NF); }
+Argument* IRHelper::ExtraArgConfig::getArg(Function& NF) const {
+  unsigned idx = std::min<unsigned>(Index, NF.getFunctionType()->getNumParams() - 1u);
+  return NF.getArg(idx);
+}
+
 bool ScabbardHostPassHip::runImpl(Module& M, ModuleAnalysisManager& MAM) {
   SmallVector<std::pair<Function*,CallBase*>> Stubs;
+  FunctionAnalysisManager& FAM = MAM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager();
   Function* LaunchFn = M.getFunction("hipLaunchKernel");
   for (auto U : LaunchFn->users())
     if (auto* CB = dyn_cast<CallBase>(U)) {
@@ -1307,19 +1654,21 @@ bool ScabbardHostPassHip::runImpl(Module& M, ModuleAnalysisManager& MAM) {
 
 
   for (auto [Stub,Launch] : Stubs) {
-      Function* NS = cloneWithTrailingArg(*Stub, DTTy, "scabbard.rtl.dt");
+      Function* NS = cloneWithExtraArg(*Stub, DT_EAC);
       
+      IRBuilder<> DTSB(&*NS->getEntryBlock().getFirstNonPHIOrDbgOrAlloca());
       auto* BufSlot = create_or_expand_param_args_alloc(*Launch,Launch->getArgOperand(5u)->stripPointerCasts());
 
-      IRBuilder<> DTSB(BufSlot->getNextNode());
-      DTSB.CreateStore(NS->getArg(NS->arg_size() - 1u), BufSlot);
+      // IRBuilder<> DTSB(BufSlot->getNextNode());
+      DTSB.CreateStore(DT_EAC.getArg(NS), BufSlot);
 
       IRBuilder<> LB(Launch);
-      auto tmp = ScabbardRTL.register_job_stub.getFunctionType()->getReturnType();
       auto* regCI = LB.CreateCall(ScabbardRTL.register_job_stub,{Launch->getArgOperand(7u),BufSlot});
       auto [locID, isNew] = ScabbardRTL.Metadata.insert(Launch);
       auto* cbCI = CallInst::Create(ScabbardRTL.register_job_callback,{regCI,Launch->getArgOperand(7u),locID});
-      insertHandlingInvokes(cbCI,*Launch);
+      LoopInfo& LI = FAM.getResult<LoopAnalysis>(*NS);
+      DominatorTree& DT = FAM.getResult<DominatorTreeAnalysis>(*NS);
+      insertAroundCallBase(cbCI,*Launch, LI, DT);
       setDebugLoc(cbCI,Launch);
 
       // RAUW Stub -> erase
@@ -1336,7 +1685,7 @@ bool ScabbardHostPassHip::runImpl(Module& M, ModuleAnalysisManager& MAM) {
             }
         }
       for (auto [CB, Fn] : to_expand) 
-        addArgumentToCallBase(CB, FunctionCallee(NS->getFunctionType(),Fn), LB.getInt64(0u));
+        rebuildCallWithExtraArg(*CB, FunctionCallee(NS->getFunctionType(),Fn), LB.getInt64(0u), DT_EAC);
       Stub->replaceAllUsesWith(NS);
       Stub->eraseFromParent();
     }
@@ -1521,6 +1870,7 @@ inline void IScabbardHostPass::registerGlobalVarsInUnifiedMemory(const Module& M
 bool IScabbardHostPass::runImpl(Function& F, FunctionAnalysisManager& FAM) {
   bool changed = false;
   LoopInfo& LI = FAM.getResult<LoopAnalysis>(F);
+  DominatorTree& DT = FAM.getResult<DominatorTreeAnalysis>(F);
   // SmallVector<std::pair<AllocaInst*, Value*>> Allocas; // used for fakPtr/ShadowMem impl (not cur impl)
   // SmallVector<ReturnInst*> Returns;    // used for fakPtr/ShadowMem impl (not cur impl)
   SmallVector<LoadInst*> Loads;
@@ -1577,23 +1927,23 @@ bool IScabbardHostPass::runImpl(Function& F, FunctionAnalysisManager& FAM) {
   }
 
   // for (auto* P2I : Ptr2Ints)
-  //   changed |= instrumentPtrToIntInst(LI, *P2I);
+  //   changed |= instrumentPtrToIntInst(LI, DT, *P2I);
   // for (auto* I2P : Int2Ptrs)
-  //   changed |= instrumentIntToPtrInst(LI, *I2P);
+  //   changed |= instrumentIntToPtrInst(LI, DT, *I2P);
   for (auto* Load : Loads)
-    changed |= instrumentLoadInst(LI, *Load);
+    changed |= instrumentLoadInst(LI, DT, *Load);
   for (auto* Store : Stores)
-    changed |= instrumentStoreInst(LI, *Store);
+    changed |= instrumentStoreInst(LI, DT, *Store);
   for (auto* RMW : AtomicRMWs)
-    changed |= instrumentAtomicRMWInst(LI, *RMW);
+    changed |= instrumentAtomicRMWInst(LI, DT, *RMW);
   for (auto* CMP : CmpXchgs)
-    changed |= instrumentCmpXChgInst(LI, *CMP);
+    changed |= instrumentCmpXChgInst(LI, DT, *CMP);
   // for (auto* Fence : Fences)
-  //   changed |= instrumentFenceInst(LI, *Fence);
+  //   changed |= instrumentFenceInst(LI, DT, *Fence);
   // for (auto* GEP : GEPs)
-  //   instrumentGEPInst(LI, *GEP);
+  //   instrumentGEPInst(LI, DT, *GEP);
   // for (auto* Call : Calls)
-  //   changed |= instrumentCallInst(LI, *Call);
+  //   changed |= instrumentCallInst(LI, DT, *Call);
   // for (auto& It : Allocas)
   //   It.second = instrumentAllocaInst(LI, *It.first);
 
@@ -1620,25 +1970,25 @@ const Value* throughConstExpr(const Value* V) {
   return nullptr;
 }
 
-// typedef std::function<scabbard::InstrData(const Value&,const CallInst&)> CallCheck_t;
-using CallCheck_t = std::function<PtrOrigin(const Value&,const CallInst&)>;
+// typedef std::function<scabbard::InstrData(const Value&,const CallBase&)> CallCheck_t;
+using CallCheck_t = std::function<PtrOrigin(const Value&,const CallBase&)>;
 
-CallCheck_t BASE_CHECK = [](const Value& V, const CallInst& C) -> PtrOrigin {
+CallCheck_t BASE_CHECK = [](const Value& V, const CallBase& C) -> PtrOrigin {
   return (((&V) == throughConstExpr(C.getArgOperand(0u))) ? PtrOrigin::UNKNOWN_HEAP : PtrOrigin::NONE); // compare ptr's and hope llvm does not make copies of IR objects
 };
 
-CallCheck_t ALWAYS_HOST = [](const Value&, const CallInst&) -> PtrOrigin { return PtrOrigin::HOST_HEAP; };
-CallCheck_t ALWAYS_DEVICE = [](const Value&, const CallInst&) -> PtrOrigin { return PtrOrigin::DEVICE_HEAP; };
-CallCheck_t ALWAYS_MANAGED = [](const Value&, const CallInst&) -> PtrOrigin { return PtrOrigin::MANAGED_MEM; };
-CallCheck_t ALWAYS_LOCAL = [](const Value&, const CallInst&) -> PtrOrigin { return PtrOrigin::LOCAL; };
-CallCheck_t ALWAYS_UNKNOWN_HEAP = [](const Value&, const CallInst&) -> PtrOrigin { return PtrOrigin::UNKNOWN_HEAP; };
+CallCheck_t ALWAYS_HOST = [](const Value&, const CallBase&) -> PtrOrigin { return PtrOrigin::HOST_HEAP; };
+CallCheck_t ALWAYS_DEVICE = [](const Value&, const CallBase&) -> PtrOrigin { return PtrOrigin::DEVICE_HEAP; };
+CallCheck_t ALWAYS_MANAGED = [](const Value&, const CallBase&) -> PtrOrigin { return PtrOrigin::MANAGED_MEM; };
+CallCheck_t ALWAYS_LOCAL = [](const Value&, const CallBase&) -> PtrOrigin { return PtrOrigin::LOCAL; };
+CallCheck_t ALWAYS_UNKNOWN_HEAP = [](const Value&, const CallBase&) -> PtrOrigin { return PtrOrigin::UNKNOWN_HEAP; };
 
 
 const StringMap<CallCheck_t> funcsOfInterest {
     { "hipMalloc", ALWAYS_DEVICE },
     {
       "hipMemcpy", 
-      [](const Value& V, const CallInst& C) -> PtrOrigin {
+      [](const Value& V, const CallBase& C) -> PtrOrigin {
         using namespace llvm;
         const Value* _V = &V;
         if (auto* TrTy = dyn_cast<ConstantInt>(C.getArgOperand(3)))
@@ -1712,9 +2062,10 @@ IScabbardInstrPass::PtrOrigin IScabbardHostPass::_getPtrOriginHelper(const Value
           ObjPO = res; 
         break;
       }
+    case Instruction::Invoke + Value::InstructionVal:
     case Instruction::Call + Value::InstructionVal: {
-      CallInst* CI = (CallInst*) Obj;
-      if (auto* Callee = CI->getCalledFunction()) {
+      auto* CB = (CallBase*)Obj;
+      if (auto* Callee = CB->getCalledFunction()) {
         if (Callee->getName().starts_with("ompx_")) {
           if (Callee->getName().ends_with("_global"))
             ObjPO = DEVICE_HEAP;
@@ -1805,9 +2156,10 @@ IScabbardInstrPass::PtrOrigin IScabbardHostPass::getPtrOrigin(LoopInfo& LI, cons
           ObjPO = res; 
         break;
       }
+      case Instruction::Invoke + Value::InstructionVal: 
       case Instruction::Call + Value::InstructionVal: {
-        const CallInst* CI = (CallInst*) Obj;
-        if (auto* Callee = CI->getCalledFunction()) {
+        const auto* CB = (CallBase*)Obj;
+        if (auto* Callee = CB->getCalledFunction()) {
           if (Callee->getName().starts_with("ompx_")) {
             if (Callee->getName().ends_with("_global"))
               ObjPO = DEVICE_HEAP;
@@ -1833,7 +2185,7 @@ IScabbardInstrPass::PtrOrigin IScabbardHostPass::getPtrOrigin(LoopInfo& LI, cons
   return PO;
 }
 
-bool IScabbardHostPass::instrumentInScabbardFunc(LoopInfo& LI, Instruction& I, Value* Ptr, 
+bool IScabbardHostPass::instrumentInScabbardFunc(LoopInfo& LI, DominatorTree& DT, Instruction& I, Value* Ptr, 
                                                    const InstrData InstrContext, Value* ExtraData) {
   Value* PtrOp = Ptr;
   const Value *Object = nullptr;
@@ -1881,7 +2233,7 @@ bool IScabbardHostPass::instrumentInScabbardFunc(LoopInfo& LI, Instruction& I, V
   return true;
 }
 
-CallInst* ScabbardHostPassHip::CreateRTLCall(CallBase& CB, const InstrData Data, 
+CallInst* ScabbardHostPassHip::CreateRTLCall(CallBase& CB, FunctionAnalysisManager& FAM, const InstrData Data, 
                                              Value* Ptr, const bool InsertBefore) {
   auto [locID, is_inserted] = ScabbardRTL.Metadata.insert(&CB);
   if (not is_inserted && locID == 0ull)
@@ -1897,12 +2249,14 @@ CallInst* ScabbardHostPassHip::CreateRTLCall(CallBase& CB, const InstrData Data,
           },
         Twine("scabbard.") + (InsertBefore ? "pre." : "post.") + CB.getName()
       );
-  insertHandlingInvokes(ci,CB,InsertBefore);
+  LoopInfo& LI = FAM.getResult<LoopAnalysis>(*CB.getFunction());
+  DominatorTree& DT = FAM.getResult<DominatorTreeAnalysis>(*CB.getFunction());
+  insertAroundCallBase(ci,CB,LI,DT,InsertBefore);
   setDebugLoc(ci,CB);
   return ci;
 }
 
-CallInst* ScabbardHostPassHip::CreateRTLCallEx(CallBase& CB, const InstrData Data, 
+CallInst* ScabbardHostPassHip::CreateRTLCallEx(CallBase& CB, FunctionAnalysisManager& FAM, const InstrData Data, 
                                               Value* Ptr, Value* Extra, const bool InsertBefore) {
   auto [locID, is_inserted] = ScabbardRTL.Metadata.insert(&CB);
   if (not is_inserted && locID == 0ull)
@@ -1920,7 +2274,9 @@ CallInst* ScabbardHostPassHip::CreateRTLCallEx(CallBase& CB, const InstrData Dat
         Twine("scabbard.") + (InsertBefore ? "pre." : "post.") + CB.getName()
       );
   if (ci == nullptr) return nullptr;
-  insertHandlingInvokes(ci,CB,InsertBefore);
+  LoopInfo& LI = FAM.getResult<LoopAnalysis>(*CB.getFunction());
+  DominatorTree& DT = FAM.getResult<DominatorTreeAnalysis>(*CB.getFunction());
+  insertAroundCallBase(ci,CB,LI,DT,InsertBefore);
   setDebugLoc(ci,CB);
   return ci;
 }
@@ -1955,11 +2311,12 @@ Value* get_ptr_from_ptr(Value* V) {
   errs() << "\n[scabbard.host.amdhip:ERR] unreachable section `get_ptr_from_ptr()`\n";
 }
 
-bool ScabbardHostPassHip::APIInstr_Alloc(CallBase& CI, const InstrData Data) {
+bool ScabbardHostPassHip::APIInstr_Alloc(CallBase& CI, FunctionAnalysisManager& FAM, const InstrData Data) {
   if (auto ptr = get_ptr_from_ptr(CI.getArgOperand(0ull))) {
     auto _li = new LoadInst(PtrTy, ptr, "scabbard.instr.tmp."+CI.getName(),false, &CI);
-    CallInst* ci = CreateRTLCallEx(CI, InstrData::ON_HOST | Data,
+    CallInst* ci = CreateRTLCallEx(CI, FAM, InstrData::ON_HOST | Data,
                                     _li, CI.getArgOperand(1ull), false);
+    errs() << "\n[scabbard.instr.host.amdhip.alloc:DBG] instrumenting: `" << getLocStr(CI) << '`'; //DEBUG
     auto li = new LoadInst(PtrTy, ptr, "scabbard.instr.allocLoad."+CI.getName(), false, ci);
     _li->replaceAllUsesWith(li);
     _li->eraseFromParent();
@@ -1974,7 +2331,7 @@ bool ScabbardHostPassHip::APIInstr_Memcpy(CallBase& CI, FunctionAnalysisManager&
                                           const uint CopyDir, Value* Stream, bool IsAsync) {
   CallInst* SyncCall = nullptr;
   if (not IsAsync) // register memcpy as a sync event if it is not an Async call (inserted before )
-    SyncCall = CreateRTLCall(CI, SYNC_EVENT, 
+    SyncCall = CreateRTLCall(CI, FAM, SYNC_EVENT, 
                              ((Stream) ? Stream : ConstantPointerNull::get(PtrTy)), false);
   const Value* ReadOrigin = nullptr, * WriteOrigin = nullptr;
   LoopInfo& LI = FAM.getResult<LoopAnalysis>(*CI.getFunction());
@@ -1991,6 +2348,7 @@ bool ScabbardHostPassHip::APIInstr_Memcpy(CallBase& CI, FunctionAnalysisManager&
   //     break;
   // }
   auto [locID, is_inserted] = ScabbardRTL.Metadata.insert(&CI);
+  DominatorTree& DT = FAM.getResult<DominatorTreeAnalysis>(*CI.getFunction());
   if (not is_inserted && locID == 0ull)
     errs() << "\n[scabbard.instr.host.metadata.amdhip:WARN] Failed to insert instruction into the metadata system!"
               "\n[scabbard.instr.host.metadata.amdhip:WARN]   -> make sure debug info is turned on (`-g`)\n";
@@ -2008,7 +2366,7 @@ bool ScabbardHostPassHip::APIInstr_Memcpy(CallBase& CI, FunctionAnalysisManager&
                     },
                   Twine("scabbard.") + CI.getName() + ".read"
                 );
-      insertHandlingInvokes(ReadCall,*((SyncCall) ? SyncCall : &CI));
+      insertAroundCallBase(ReadCall,*((SyncCall) ? SyncCall : &CI), LI, DT);
       setDebugLoc(ReadCall,CI);
     }
   if (WriteData != InstrData::NO) {
@@ -2024,107 +2382,232 @@ bool ScabbardHostPassHip::APIInstr_Memcpy(CallBase& CI, FunctionAnalysisManager&
                     },
                   Twine("scabbard.") + CI.getName() + ".write"
                 );
-    insertHandlingInvokes(WriteCall, *((ReadCall) ? ReadCall : ((SyncCall) ? SyncCall : &CI)));
+    insertAroundCallBase(WriteCall, *((ReadCall) ? ReadCall : ((SyncCall) ? SyncCall : &CI)), LI, DT);
     setDebugLoc(WriteCall,CI);
   }
   return SyncCall || ReadCall || WriteCall;
 }
 
-AllocaInst* ScabbardHostPassHip::expand_param_args_alloc(const CallBase& CB, AllocaInst& alloc) const {
-  static std::size_t next_id = 0u;
-  std::string id = std::to_string(next_id++);
-  auto oldAllocTy = alloc.getAllocatedType();
-  size_t old_size = 0ul;
-  AllocaInst* NewAlloc = nullptr;
-  if (auto arrTy = dyn_cast<ArrayType>(oldAllocTy)) { // case: alloc array type
-    old_size = arrTy->getNumElements();
-    NewAlloc = new AllocaInst(
-                          ArrayType::get(PtrTy,old_size+1u),
-                          0u,
-                          ConstantInt::get(u32Ty, APInt(32u, 1u)),
-                          Twine("scabbard.instr.kl.paramArrayAlloc.") + id,
-                          &alloc
-                        );
-  } else if (auto C = dyn_cast<ConstantInt>(alloc.getArraySize())) { // case: built in alloc array concept
-    old_size = C->getSExtValue();
-    NewAlloc = new AllocaInst(
-                          PtrTy,
-                          0u,
-                          ConstantInt::get(u32Ty, APInt(32u, old_size+1u)),
-                          Twine("scabbard.instr.kl.paramArrayAlloc.") + id,
-                          &alloc
-                        );
-  } else {  // case: unknown size 
-    LLVM_DEBUG(errs() << "\n[scabbard.instr.host.amdhip:ERROR] could not determine size of alloc instr!\n";);
-    old_size = 1;
-  }
-  auto PtrTy = PointerType::get(alloc.getContext(),0ul);
-  // auto newAllocTy = ArrayType::get(PtrTy, old_size+1);
-  NewAlloc->setAlignment(alloc.getAlign());
-  setDebugLoc(NewAlloc,alloc); //might cause issues after alloc is deleted
-  alloc.replaceAllUsesWith(NewAlloc); //DBG: does not seem to be working
-  alloc.eraseFromParent();
-  auto DTAlloc = new AllocaInst(
-            DTTy, 0u, ConstantInt::get(u32Ty, APInt(32u, 1u)),
-            "scabbard.instr.kl.DTAlloc."+id,
-            NewAlloc
-          );
-  setDebugLoc(DTAlloc, CB);
-  // find where to put the GEP and store instructions (After last Store instruction into NewAlloc)
-  Instruction* InsertAfter = NewAlloc;
-  for (auto U : NewAlloc->users())
-    if (auto GEP = dyn_cast<GetElementPtrInst>(U))
-      InsertAfter = GEP;
-  if (InsertAfter != NewAlloc)
-    for (auto U : InsertAfter->users())
-      if (auto SI = dyn_cast<StoreInst>(U))
-        InsertAfter = SI;
+// AllocaInst* ScabbardHostPassHip::expand_param_args_alloc(const CallBase& CB, AllocaInst& alloc) const {
+//   static std::size_t next_id = 0u;
+//   std::string id = std::to_string(next_id++);
+//   auto oldAllocTy = alloc.getAllocatedType();
+//   AllocaInst* NewAlloc = nullptr;
+//   if (auto arrTy = dyn_cast<ArrayType>(oldAllocTy)) { // case: alloc array type
+//     old_size = arrTy->getNumElements();
+//     NewAlloc = new AllocaInst(
+//                           ArrayType::get(PtrTy,old_size+1u),
+//                           0u,
+//                           ConstantInt::get(u32Ty, APInt(32u, 1u)),
+//                           Twine("scabbard.instr.kl.paramArray.") + id,
+//                           &alloc
+//                         );
+//   } else if (auto C = dyn_cast<ConstantInt>(alloc.getArraySize())) { // case: built in alloc array concept
+//     old_size = C->getSExtValue();
+//     NewAlloc = new AllocaInst(
+//                           PtrTy,
+//                           0u,
+//                           ConstantInt::get(u32Ty, APInt(32u, old_size+1u)),
+//                           Twine("scabbard.instr.kl.paramArray.") + id,
+//                           &alloc
+//                         );
+//   } else {  // case: unknown size 
+//     LLVM_DEBUG(errs() << "\n[scabbard.instr.host.amdhip:ERROR] could not determine size of alloc instr!\n";);
+//     old_size = 0u;
+//   }
+//   auto PtrTy = PointerType::get(alloc.getContext(),0ul);
+//   // auto newAllocTy = ArrayType::get(PtrTy, old_size+1);
+//   NewAlloc->setAlignment(alloc.getAlign());
+//   setDebugLoc(NewAlloc,alloc); //might cause issues after alloc is deleted
+//   alloc.replaceAllUsesWith(NewAlloc); //DBG: does not seem to be working
+//   alloc.eraseFromParent();
+//   auto DTAlloc = new AllocaInst(
+//             DTTy, 0u, ConstantInt::get(u32Ty, APInt(32u, 1u)),
+//             "scabbard.instr.kl.DTAlloc."+id,
+//             NewAlloc
+//           );
+//   setDebugLoc(DTAlloc, CB);
+//   // find where to put the GEP and store instructions (After last Store instruction into NewAlloc)
+//   Instruction* InsertAfter = NewAlloc;
+//   for (auto U : NewAlloc->users())
+//     if (auto GEP = dyn_cast<GetElementPtrInst>(U))
+//       InsertAfter = GEP;
+//   if (InsertAfter != NewAlloc)
+//     for (auto U : InsertAfter->users())
+//       if (auto SI = dyn_cast<StoreInst>(U))
+//         InsertAfter = SI;
   
-  auto DTParamPtr = GetElementPtrInst::CreateInBounds(
-            u8Ty,
-            NewAlloc, 
-            std::array<Value*,1>{ConstantInt::get(u64Ty, APInt(64u, old_size*8u))},
-            "scabbard.instr.kl.DTParamPtr."+id
-          );
-  setDebugLoc(DTParamPtr, CB);
-  DTParamPtr->insertAfter(InsertAfter);
-  auto DTAllocStore = new StoreInst(DTAlloc, DTParamPtr, DTParamPtr->getNextNonDebugInstruction());
-  setDebugLoc(DTAllocStore, CB);
-  return DTAlloc;
+//   auto DTParamPtr = GetElementPtrInst::CreateInBounds(
+//             u8Ty,
+//             NewAlloc, 
+//             std::array<Value*,1>{ConstantInt::get(u64Ty, APInt(64u, old_size*8u))},
+//             "scabbard.instr.kl.DTParamPtr."+id
+//           );
+//   setDebugLoc(DTParamPtr, CB);
+//   DTParamPtr->insertAfter(InsertAfter);
+//   auto DTAllocStore = new StoreInst(DTAlloc, DTParamPtr, DTParamPtr->getNextNonDebugInstruction());
+//   setDebugLoc(DTAllocStore, CB);
+//   return DTAlloc;
+// }
+
+static std::optional<unsigned> numArgSlots(Value *V) {
+  V = V->stripPointerCasts();
+  if (isa<ConstantPointerNull>(V) || isa<UndefValue>(V)) return 0;      // zero-arg kernel, array optimized away
+  if (auto *AI = dyn_cast<AllocaInst>(V)) {
+    Type *T = AI->getAllocatedType();
+    if (auto *AT = dyn_cast<ArrayType>(T); AT && !AI->isArrayAllocation())
+      return AT->getNumElements();                                       // [N x ptr]
+    if (T->isPointerTy())
+      if (auto *C = dyn_cast<ConstantInt>(AI->getArraySize()))
+        return C->getZExtValue();                                        // alloca ptr, i32 N (N=1 for plain alloca ptr)
+  }
+  return std::nullopt;                                                   // unhandled: report it
 }
 
-AllocaInst* ScabbardHostPassHip::create_or_expand_param_args_alloc(const CallBase& CB, Value* ARG) const {
-  AllocaInst* dtAlloc = nullptr;
-  if (auto argElmPtr = dyn_cast<GetElementPtrInst>(ARG)) { // case: >=2 function parameter length
-    if (auto argAlloc = dyn_cast<AllocaInst>(argElmPtr->getPointerOperand())) {
-      dtAlloc = expand_param_args_alloc(CB, *argAlloc);
-    } else {
-      errs() << "\n[scabbard.instr.host.amdhip:ERROR] kernel launch user args could not be traced to param args construct allocation\n";
-    }
-  } else if (auto argAlloc = dyn_cast<AllocaInst>(ARG)) { // case: single or zero function parameter length
-    dtAlloc = expand_param_args_alloc(CB, *argAlloc);
-  } else {
+AllocaInst* ScabbardHostPassHip::create_or_expand_param_args_alloc(CallBase& LCB, Value* ARG) const {
+  auto N = numArgSlots(ARG);
+  if (!N) { 
     errs() << "\n[scabbard.instr.host.amdhip:DBG] kernel launch user args are not loaded from local frame\n```\n";
     ARG->print(errs());
-    errs() << "\n```\n\n";
+    errs() << "\n```\n\n"
+           << "\n[scabbard.instr.host.amdhip:ERROR] Could not instrument kernel call (instrumentation failed)\n";
+    return nullptr; 
   }
-  if (dtAlloc == nullptr) {
+
+  Function *Fn = LCB.getFunction();
+  IRBuilder<> EB(&*Fn->getEntryBlock().getFirstInsertionPt());
+  EB.SetInstDebugLocation(&LCB);
+  auto *BufSlot = EB.CreateAlloca(PtrTy, nullptr, "scabbard.instr.kl.DTAlloc");  
+  auto *NewArr  = EB.CreateAlloca(ArrayType::get(PtrTy, *N + 1u), nullptr, "kernel_args"); 
+  StoreInst* BufSlotStore = nullptr;
+
+  auto __handle_lifetimes = [&](IntrinsicInst* II) -> void {
+    IRBuilder<> IIB(II);
+    switch (II->getIntrinsicID()) {
+      case Intrinsic::lifetime_start:
+        IIB.CreateLifetimeStart(BufSlot,IIB.getInt64(8u))->addParamAttr(1u, Attribute::NonNull);
+        IIB.CreateLifetimeStart(NewArr,IIB.getInt64((*N+1u)*8u))->addParamAttr(1u, Attribute::NonNull);
+        break;
+      case Intrinsic::lifetime_end:
+        IIB.CreateLifetimeEnd(BufSlot,IIB.getInt64(8u))->addParamAttr(1u, Attribute::NonNull);
+        IIB.CreateLifetimeEnd(NewArr,IIB.getInt64((*N+1u)*8u))->addParamAttr(1u, Attribute::NonNull);
+        break;
+      default:
+        break;
+    }
+    II->eraseFromParent();
+  };
+
+  if (*N > 0) {                                                    // there is an old array to re-home
+    auto* Old = cast<AllocaInst>(ARG->stripPointerCasts());
+    if (DT_EAC.Index) {                   // we want to insert at the end of the args
+      assert(DT_EAC.Index == UINT32_MAX && "index is set to either the begining  or end");
+      Instruction* InsertAfter = NewArr;
+      for (Use& U : make_early_inc_range(Old->uses()))
+        switch (U.getUser()->getValueID()) {
+          case Instruction::Store + Value::InstructionVal:
+          case Instruction::GetElementPtr + Value::InstructionVal:
+            InsertAfter = cast<Instruction>(U.getUser());
+          continue;
+          case Instruction::Call + Value::InstructionVal:  // don't replace with tail in kernel call or llvm.lifetime
+            if (auto* II = dyn_cast<IntrinsicInst>(U.getUser())) 
+              __handle_lifetimes(II);
+            continue;
+          default:
+            continue;
+        }
+      Old->replaceAllUsesWith(NewArr);
+      Old->eraseFromParent();
+      if (InsertAfter != NewArr)
+        for (auto* U : InsertAfter->users())
+          if (auto SI = dyn_cast<StoreInst>(U))
+            InsertAfter = SI;
+      IRBuilder<> IRB(InsertAfter->getNextNode());
+      auto* GEP = IRB.CreateConstInBoundsGEP1_32(u8Ty, NewArr, (*N)*8u, "kernel_args.scabbard.rtl.dt");
+      BufSlotStore = IRB.CreateStore(BufSlot,NewArr);
+    } else {                              // we want to insert at the begining
+      IRBuilder<> EBPA(&*Fn->getEntryBlock().getFirstNonPHIOrDbgOrAlloca());
+      EBPA.SetInstDebugLocation(&LCB);
+      // IRBuilder<> EBPA(cast<Instruction>(Old->use_begin()->getUser()));
+      // BufSlotStore = EBPA.CreateStore(BufSlot,NewArr);
+      Instruction* InsertBefore = nullptr;
+      auto* Tail = EBPA.CreateConstInBoundsGEP1_32(u8Ty, NewArr, 8u, "kernel_args.tail");
+      
+      auto tail_replacer = [&](auto& U) -> bool {
+          switch (U.getUser()->getValueID()) {
+            case Instruction::Store + Value::InstructionVal:
+              if (not InsertBefore) InsertBefore = cast<Instruction>(U.getUser());
+              return true;
+            case Instruction::Call + Value::InstructionVal:  // don't replace with tail in kernel call or llvm.lifetime
+              if (auto* II = dyn_cast<IntrinsicInst>(U.getUser()))
+                __handle_lifetimes(II);
+            case Instruction::Invoke + Value::InstructionVal:
+            case Value::ConstantExprVal: //for protecting a const expr in the kernelLaunch call obfuscated by the stripPointerCasts()
+              return false;
+            case Instruction::GetElementPtr + Value::InstructionVal:
+              return (U.get() != Tail);
+            default:
+              llvm::errs() << "\n[scabbard.instr.host.amdhip.kl.paramInstr:DBG] did not account for: `" << *U.getUser() << '\n';//DEBUG
+              return true;
+          }
+        };
+      Old->replaceUsesWithIf(Tail, tail_replacer);
+      Old->replaceAllUsesWith(NewArr);
+      Old->eraseFromParent();
+      
+      if (InsertBefore) {
+        IRBuilder<> PS(InsertBefore);
+        BufSlotStore = PS.CreateStore(BufSlot,NewArr);
+        auto* NewTail = PS.CreateConstInBoundsGEP1_32(u8Ty, NewArr, 8u, "kernel_args.tail");
+        Tail->replaceAllUsesWith(NewTail);
+        if (auto* TailI = dyn_cast<Instruction>(NewTail))
+          TailI->eraseFromParent();
+      } else
+        BufSlotStore = EBPA.CreateStore(BufSlot,NewArr);
+
+    }
+  } else {
+    IRBuilder<> BS(&LCB);
+    BufSlotStore = BS.CreateStore(BufSlot,NewArr); 
+    setDebugLoc(BufSlotStore,LCB);
+    ARG->replaceAllUsesWith(NewArr);
+  }
+
+  if (BufSlotStore == nullptr)
     errs() << "\n[scabbard.instr.host.amdhip:ERROR] could not instrument kernel call (instrumentation failed)\n";
-  }
-  return dtAlloc;
+
+  return BufSlot;
+  // AllocaInst* dtAlloc = nullptr;
+  // if (auto argElmPtr = dyn_cast<GetElementPtrInst>(ARG)) { // case: >=2 function parameter length
+  //   if (auto argAlloc = dyn_cast<AllocaInst>(argElmPtr->getPointerOperand())) {
+  //     dtAlloc = expand_param_args_alloc(LCB, *argAlloc);
+  //   } else {
+  //     errs() << "\n[scabbard.instr.host.amdhip:ERROR] kernel launch user args could not be traced to param args construct allocation\n";
+  //   }
+  // } else if (auto argAlloc = dyn_cast<AllocaInst>(ARG)) { // case: single or zero function parameter length
+  //   dtAlloc = expand_param_args_alloc(LCB, *argAlloc);
+  // } else {
+  //   errs() << "\n[scabbard.instr.host.amdhip:DBG] kernel launch user args are not loaded from local frame\n```\n";
+  //   ARG->print(errs());
+  //   errs() << "\n```\n\n";
+  // }
+  // if (dtAlloc == nullptr) {
+  //   errs() << "\n[scabbard.instr.host.amdhip:ERROR] could not instrument kernel call (instrumentation failed)\n";
+  // }
+  // return dtAlloc;
 }
 
 
-bool ScabbardHostPassHip::APIInstr_LaunchKernel(CallBase& CB) {
+bool ScabbardHostPassHip::APIInstr_LaunchKernel(CallBase& LCB, FunctionAnalysisManager& FAM) {
   // instrument in `scabbard.trace.register_job` before this function and instrument in `scabbard.trace.register_job_callback` after this function call
   auto regFn = CallInst::Create(
       ScabbardRTL.register_job.getFunctionType(),
       ScabbardRTL.register_job.getCallee(),
-      std::array<Value*,1ull>{CB.getArgOperand(7ull)},
-      "",&CB
+      std::array<Value*,1ull>{LCB.getArgOperand(7ull)},
+      "",&LCB
     );
-  setDebugLoc(regFn,CB); //might cause issues if in a device stub
-  auto [locID, is_inserted] = ScabbardRTL.Metadata.insert(&CB);
+  setDebugLoc(regFn,LCB); //might cause issues if in a device stub
+  auto [locID, is_inserted] = ScabbardRTL.Metadata.insert(&LCB);
   if (not is_inserted && locID == 0ull)
     errs() << "\n[scabbard.instr.host.metadata.amdhip:WARN] Failed to insert instruction into the metadata system!"
               "\n[scabbard.instr.host.metadata.amdhip:WARN]   -> make sure debug info is turned on (`-g`)\n";
@@ -2136,20 +2619,20 @@ bool ScabbardHostPassHip::APIInstr_LaunchKernel(CallBase& CB) {
       ScabbardRTL.register_job_callback.getCallee(),
       std::array<Value*,3ull>{
           regFn,
-          CB.getArgOperand(7ull),
+          LCB.getArgOperand(7ull),
           locID,
         }
     );
-  insertHandlingInvokes(regCbFn,CB);
-  setDebugLoc(regCbFn,CB); //might cause issues if in a device stub
-  //TODO? modify the type of the last operand (should be a global or function pass)
+  LoopInfo& LI = FAM.getResult<LoopAnalysis>(*LCB.getFunction());
+  DominatorTree& DT = FAM.getResult<DominatorTreeAnalysis>(*LCB.getFunction());
+  insertAroundCallBase(regCbFn,LCB,LI,DT,false,true);
+  setDebugLoc(regCbFn,LCB); //might cause issues if in a device stub
   // trace back args var and expand it to include the pointer to the DeviceTracker that is returned as the result of `scabbard.trace.register_job` as the last parameter
-  AllocaInst* dtAlloc = create_or_expand_param_args_alloc(CB, CB.getArgOperand(5ull)->stripPointerCasts());
-  auto dtStore = new StoreInst(regFn, dtAlloc, &CB);
-  setDebugLoc(dtStore,CB); //might cause issues if in a device stub
-  auto dbg_ci=CallInst::Create(ScabbardRTL.debug_print_ull,{regFn},"",&CB); setDebugLoc(dbg_ci,CB); //DEBUG
-  // auto dtParamStore = new StoreInst(dtAlloc, dtAlloc, &CB);
-  // setDebugLoc(dtParamStore,CB); //might cause issues if in a device stub
+  AllocaInst* dtAlloc = create_or_expand_param_args_alloc(LCB, LCB.getArgOperand(5ull));
+  auto dtStore = new StoreInst(regFn, dtAlloc, &LCB);
+  setDebugLoc(dtStore,LCB); //might cause issues if in a device stub
+  // auto dtParamStore = new StoreInst(dtAlloc, dtAlloc, &LCB);
+  // setDebugLoc(dtParamStore,LCB); //might cause issues if in a device stub
   return true;
 }
 
@@ -2238,55 +2721,55 @@ void ScabbardHostPassHip::registerAPIInstrumenters() { //TODO: change CallInst t
     {
       "hipStreamSynchronize",
       [this](CallBase& CB, FunctionAnalysisManager& FAM) -> bool {
-        return CreateRTLCall(CB, InstrData::SYNC_EVENT, 
+        return CreateRTLCall(CB, FAM, InstrData::SYNC_EVENT, 
                              CB.getArgOperand(0ull), false) ? true : false;
       }
     },
     {
       "hipDeviceSynchronize", 
       [this](CallBase& CB, FunctionAnalysisManager& FAM) -> bool { 
-        return CreateRTLCall(CB, InstrData::SYNC_EVENT,
+        return CreateRTLCall(CB, FAM, InstrData::SYNC_EVENT,
                              ConstantPointerNull::get(PtrTy), false) ? true : false;
       }
     },
     {
       "hipMalloc", 
-      [this](CallBase& CB, FunctionAnalysisManager& FAM) -> bool { return APIInstr_Alloc(CB,ALLOCATE|DEVICE_HEAP); }
+      [this](CallBase& CB, FunctionAnalysisManager& FAM) -> bool { return APIInstr_Alloc(CB,FAM,ALLOCATE|DEVICE_HEAP); }
     },
     {
       "hipExtMallocWithFlags", 
-      [this](CallBase& CB, FunctionAnalysisManager& FAM) -> bool { return APIInstr_Alloc(CB,ALLOCATE|DEVICE_HEAP); }
+      [this](CallBase& CB, FunctionAnalysisManager& FAM) -> bool { return APIInstr_Alloc(CB,FAM,ALLOCATE|DEVICE_HEAP); }
     },
     {
       "hipHostAlloc", 
-      [this](CallBase& CB, FunctionAnalysisManager& FAM) -> bool { return APIInstr_Alloc(CB,ALLOCATE|HOST_HEAP); }
+      [this](CallBase& CB, FunctionAnalysisManager& FAM) -> bool { return APIInstr_Alloc(CB,FAM,ALLOCATE|HOST_HEAP); }
     },
     {
       "hipHostMalloc", 
-      [this](CallBase& CB, FunctionAnalysisManager& FAM) -> bool { return APIInstr_Alloc(CB,ALLOCATE|HOST_HEAP); }
+      [this](CallBase& CB, FunctionAnalysisManager& FAM) -> bool { return APIInstr_Alloc(CB,FAM,ALLOCATE|HOST_HEAP); }
     },
     {
       "hipMallocManaged", 
-      [this](CallBase& CB, FunctionAnalysisManager& FAM) -> bool { return APIInstr_Alloc(CB,ALLOCATE|MANAGED_MEM); }
+      [this](CallBase& CB, FunctionAnalysisManager& FAM) -> bool { return APIInstr_Alloc(CB,FAM,ALLOCATE|MANAGED_MEM); }
     },
     {
       "hipHostRegister", 
       [this](CallBase& CB, FunctionAnalysisManager& FAM) -> bool {
-        return CreateRTLCallEx(CB, InstrData::ALLOCATE | InstrData::HOST_HEAP,
+        return CreateRTLCallEx(CB, FAM, InstrData::ALLOCATE | InstrData::HOST_HEAP,
                               CB.getArgOperand(0ull), CB.getArgOperand(1ull), false) ? true : false;
       }
     },
     {
       "hipFree",
       [this](CallBase& CB, FunctionAnalysisManager& FAM) -> bool {
-        return CreateRTLCall(CB, InstrData::FREE_EVENT | InstrData::UNKNOWN_HEAP,
+        return CreateRTLCall(CB, FAM, InstrData::FREE_EVENT | InstrData::UNKNOWN_HEAP,
                               CB.getArgOperand(0ull), true) ? true : false;
       }
     },
     {
       "hipFreeHost",
       [this](CallBase& CB, FunctionAnalysisManager& FAM) -> bool {
-        return CreateRTLCall(CB, InstrData::FREE_EVENT | InstrData::HOST_HEAP,
+        return CreateRTLCall(CB, FAM, InstrData::FREE_EVENT | InstrData::HOST_HEAP,
                               CB.getArgOperand(0ull), true) ? true : false;
       }
     },
@@ -2358,11 +2841,11 @@ void ScabbardHostPassHip::registerAPIInstrumenters() { //TODO: change CallInst t
     },
     {
       "hipLaunchKernel",
-      [this](CallBase& CB, FunctionAnalysisManager& FAM) -> bool { return APIInstr_LaunchKernel(CB); }
+      [this](CallBase& CB, FunctionAnalysisManager& FAM) -> bool { return APIInstr_LaunchKernel(CB, FAM); }
     },
     {
       "hipExtLaunchKernel",
-      [this](CallBase& CB, FunctionAnalysisManager& FAM) -> bool { return APIInstr_LaunchKernel(CB); }
+      [this](CallBase& CB, FunctionAnalysisManager& FAM) -> bool { return APIInstr_LaunchKernel(CB, FAM); }
     },
     {
       "hipStreamAddCallback",
@@ -2420,7 +2903,8 @@ void IScabbardDevicePass::registerRTL(Module& M) {
 bool IScabbardDevicePass::runImpl(Function& F, FunctionAnalysisManager& FAM) {
   bool changed = false;
   LoopInfo& LI = FAM.getResult<LoopAnalysis>(F);
-  if (F.getName().contains("force_kernel")) {auto ii=&*F.getEntryBlock().getFirstNonPHIOrDbgOrAlloca();IRBuilder<> IRB(ii);auto dbg_ci=CallInst::Create(ScabbardRTL.dbg_print_ull,{IRB.getInt64(F.arg_size())},"",ii); setDebugLoc(dbg_ci,ii);}//DEBUG
+  DominatorTree& DT = FAM.getResult<DominatorTreeAnalysis>(F);
+  // if (F.getName().contains("force_kernel")) {auto ii=&*F.getEntryBlock().getFirstNonPHIOrDbgOrAlloca();IRBuilder<> IRB(ii);auto dbg_ci=CallInst::Create(ScabbardRTL.dbg_print_ull,{IRB.getInt64(F.arg_size())},"",ii); setDebugLoc(dbg_ci,ii);}//DEBUG
   // SmallVector<std::pair<AllocaInst*, Value*>> Allocas; // for fakPtr/ShadowMem impl (not cur impl)
   // SmallVector<ReturnInst*> Returns; // for fakPtr/ShadowMem impl (not cur impl)
   SmallVector<LoadInst*> Loads;
@@ -2486,23 +2970,23 @@ bool IScabbardDevicePass::runImpl(Function& F, FunctionAnalysisManager& FAM) {
   }
 
   // for (auto* P2I : Ptr2Ints)
-  //   changed |= instrumentPtrToIntInst(LI, *P2I);
+  //   changed |= instrumentPtrToIntInst(LI, DT, *P2I);
   // for (auto* I2P : Int2Ptrs)
-  //   changed |= instrumentIntToPtrInst(LI, *I2P);
+  //   changed |= instrumentIntToPtrInst(LI, DT, *I2P);
   for (auto* Load : Loads)
-    changed |= instrumentLoadInst(LI, *Load);
+    changed |= instrumentLoadInst(LI, DT, *Load);
   for (auto* Store : Stores)
-    changed |= instrumentStoreInst(LI, *Store);
+    changed |= instrumentStoreInst(LI, DT, *Store);
   for (auto* RMW : AtomicRMWs)
-    changed |= instrumentAtomicRMWInst(LI, *RMW);
+    changed |= instrumentAtomicRMWInst(LI, DT, *RMW);
   for (auto* CMP : CmpXchgs)
-    changed |= instrumentCmpXChgInst(LI, *CMP);
+    changed |= instrumentCmpXChgInst(LI, DT, *CMP);
   // for (auto* Fence : Fences)
-  //   changed |= instrumentFenceInst(LI, *Fence);
+  //   changed |= instrumentFenceInst(LI, DT, *Fence);
   // for (auto* GEP : GEPs)
-  //   instrumentGEPInst(LI, *GEP);
+  //   instrumentGEPInst(LI, DT, *GEP);
   // for (auto* Call : Calls)
-  //   changed |= instrumentCallInst(LI, *Call);
+  //   changed |= instrumentCallInst(LI, DT, *Call);
   // for (auto& It : Allocas)
   //   It.second = instrumentAllocaInst(LI, *It.first);
 
@@ -2518,36 +3002,40 @@ inline bool IScabbardDevicePass::expandFnParams(Module& M) const {
   // expand the signatures of all relevant fn's
   // (this requires cloning and RAUW since llvm ir fn sigs are immutable)
   SmallVector<Function*> to_expand;
+  DebugPatch DP;
   for (auto& Fn : M)
     if (isInstrumentableFn(Fn)) // only expand instrumentable fn's
       to_expand.push_back(&Fn);
   // SmallVector<std::pair<Function*, Function*>> to_replace;
   for (auto* OldFn : to_expand) {
-    auto NewFn = cloneWithTrailingArg(*OldFn, DTTy, "scabbard.rtl.dt");
+    auto NewFn = cloneWithExtraArg(*OldFn, DT_EAC, &DP);
 
     SmallVector<std::tuple<CallBase*,Value*,Argument*>> cb_to_replace;
     for (auto& U : OldFn->uses())
       if (auto CB = dyn_cast<CallBase>(U.getUser())) {
         auto Caller = CB->getCaller();
         if (CB->isCallee(&U))
-          cb_to_replace.emplace_back(CB,NewFn,Caller->getArg(Caller->arg_size()-1u));
+          cb_to_replace.emplace_back(CB,NewFn,DT_EAC.getArg(Caller));
       } else if (auto GA = dyn_cast<GlobalAlias>(U.getUser())) {
         for (auto& _U : GA->uses())
           if (auto CB = dyn_cast<CallBase>(_U.getUser())) {
             auto Caller = CB->getCaller();
             if (CB->isCallee(&_U))
-              cb_to_replace.emplace_back(CB,GA,Caller->getArg(Caller->arg_size()-1u));
+              cb_to_replace.emplace_back(CB,GA,Caller->getArg(DT_EAC.Index));
           }
       }
 
     for (auto [CB, TargFn, Arg] : cb_to_replace)
-      addArgumentToCallBase(CB, FunctionCallee(NewFn->getFunctionType(), TargFn), Arg);
+      rebuildCallWithExtraArg(*CB, FunctionCallee(NewFn->getFunctionType(), TargFn), Arg, DT_EAC);
 
     OldFn->replaceAllUsesWith(NewFn);
     OldFn->eraseFromParent();
   }
-  // return if changes were made
-  return to_expand.size() > 0u;
+  if (to_expand.size() > 0u) {
+    finishDebugPatch(M,DP);
+    return true;
+  }
+  return false;
 }
 
 IScabbardDevicePass::PtrOrigin IScabbardDevicePass::getPtrOrigin(LoopInfo& LI, Value* Ptr, const Value** Object) const {
@@ -2589,14 +3077,15 @@ IScabbardDevicePass::PtrOrigin IScabbardDevicePass::getPtrOrigin(LoopInfo& LI, V
         }
         break;
       }
+      case Instruction::Invoke + Value::InstructionVal: 
       case Instruction::Call + Value::InstructionVal: {
-        CallInst* CI = (CallInst*) Obj;
-        // if (auto* II = dyn_cast<IntrinsicInst>(CI)) { // check if call to intrinsic fn
+        CallBase* CB = (CallBase*) Obj;
+        // if (auto* II = dyn_cast<IntrinsicInst>(CB)) { // check if call to intrinsic fn
         //   if (II->getIntrinsicID() == Intrinsic::amdgcn_implicitarg_ptr ||
         //     II->getIntrinsicID() == Intrinsic::amdgcn_dispatch_ptr)
         //   return NEVER; //SYSTEM;
         // }
-        if (auto* Callee = CI->getCalledFunction())
+        if (auto* Callee = CB->getCalledFunction())
           if (Callee->getName().starts_with("ompx_")) {
             if (Callee->getName().ends_with("_global"))
               ObjPO = DEVICE_HEAP;
@@ -2616,7 +3105,7 @@ IScabbardDevicePass::PtrOrigin IScabbardDevicePass::getPtrOrigin(LoopInfo& LI, V
   return PO;
 }
 
-bool IScabbardDevicePass::instrumentInScabbardFunc(LoopInfo& LI, Instruction& I, Value* Ptr, 
+bool IScabbardDevicePass::instrumentInScabbardFunc(LoopInfo& LI, DominatorTree& DT, Instruction& I, Value* Ptr, 
                                                    FunctionCallee& ScabbardFn, const InstrData InstrContext) {
     Value* PtrOp = Ptr;
     PointerType* ptrTy = cast<PointerType>(Ptr->getType());
@@ -2644,7 +3133,7 @@ bool IScabbardDevicePass::instrumentInScabbardFunc(LoopInfo& LI, Instruction& I,
                                           "scabbard.addrCast." + I.getName(),  /* insertBefore= */ &I);
 
     Function& fn = *I.getFunction();
-    Value* kernelDeviceTracker = fn.getArg(fn.arg_size() - 1ul);
+    Value* kernelDeviceTracker = DT_EAC.getArg(fn);
     auto ci = CallInst::Create(
                   ScabbardFn,
                   std::array<Value*, 4u>{
@@ -2882,7 +3371,7 @@ PreservedAnalyses ScabbardPass::run(Module& M, ModuleAnalysisManager& MAM) {
 
   if (IS_LTO and target.isAMDGPU()) { // checks for both amdgcn & r600 arch(s) (might need to restrict this to just amdgcn with
                                       // `isAMDGCN()`)
-    changed = ScabbardAMDDevicePass(M).run(M, MAM);
+    changed = ScabbardAMDDevicePass(M, target).run(M, MAM);
   } else if (not IS_LTO and not target.isAMDGPU()) { // most likely the host arch
     changed = ScabbardHostPassHip(M, target).run(M, MAM);
   }

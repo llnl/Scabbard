@@ -36,7 +36,7 @@ namespace device {
   ///        "in place" `new` interface with the memory allocated with `hipMallocManaged()`
   ///        as follows `new (managedPtr) DeviceTracker(...)`.
   ///        `DeviceTracker` 's should be free'ed using `hipFree()` .
-  struct DeviceTracker {
+  struct ScabbardDeviceTracker {
     static std::size_t BUFFER_SIZE;
     const jobId_t JOB_ID;
     _Atomic(std::uint64_t) vClk;
@@ -50,11 +50,11 @@ namespace device {
     ///        The size of the cycle buffer will be at least `sizeof(TraceData)*BUFFER_SIZE`
     TraceData* buffer;
     __host__ __device__
-    DeviceTracker() = delete;
+    ScabbardDeviceTracker() = delete;
     __host__
-    DeviceTracker(const jobId_t& JOB_ID_, std::uint64_t vClk_)
+    ScabbardDeviceTracker(const jobId_t& JOB_ID_, std::uint64_t vClk_)
       : JOB_ID(JOB_ID_), vClk(vClk_), 
-        _BUF_SIZE(DeviceTracker::BUFFER_SIZE),
+        _BUF_SIZE(ScabbardDeviceTracker::BUFFER_SIZE),
         buffer(nullptr)
     {
       buffer = (TraceData*)(((std::uintptr_t)(&buffer))+sizeof(std::uintptr_t));
@@ -78,6 +78,8 @@ namespace device {
     //   this->buffer = (TraceData*)(tmp+8u);
     // }
   };
+
+  typedef ScabbardDeviceTracker DeviceTracker;
 
 
 
