@@ -154,7 +154,7 @@ namespace scabbard {
       it->second++;
       mx_device.unlock();
       // SCAB_SERR << "\n[scabbard.rtl.reg.job:DBG] deviceTracker stored at 0x" << std::hex << dt << std::dec << endl(); //DEBUG test for bad dt ptr
-      SCAB_SERR << "\n[scabbard.rtl.reg.job:DBG] deviceTracker stored at " << (std::uintptr_t)dt << endl(); //DEBUG test for bad dt ptr
+      // SCAB_SERR << "\n[scabbard.rtl.reg.job:DBG] deviceTracker stored at " << (std::uintptr_t)dt << endl(); //DEBUG test for bad dt ptr
       return dt;
     }
 

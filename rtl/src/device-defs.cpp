@@ -53,7 +53,7 @@ namespace scabbard {
       
       [[clang::disable_sanitizer_instrumentation, gnu::used, gnu::retain]] 
       __device__
-      void trace_append$mem(std::uintptr_t deviceTracker, const InstrData DATA, const void*const PTR, const void*const SRC_ID)
+      void trace_append$mem(DT_ptrc_t deviceTracker, const InstrData DATA, const void*const PTR, const SrcId_t*const SRC_ID)
       {
         DeviceTracker& DT = *((DeviceTracker*) deviceTracker);
         const std::size_t BUF_SIZE = DT._BUF_SIZE;
@@ -64,8 +64,8 @@ namespace scabbard {
 
       [[clang::disable_sanitizer_instrumentation, gnu::used, gnu::retain]] 
       __device__
-      void trace_append$alloc(std::uintptr_t deviceTracker, const InstrData DATA, const void*const PTR, 
-                              const void*const SRC_ID, const std::size_t SIZE)
+      void trace_append$alloc(DT_ptrc_t deviceTracker, const InstrData DATA, const void*const PTR, 
+                              const SrcId_t*const SRC_ID, const std::size_t SIZE)
       {
         DeviceTracker& DT = *((DeviceTracker*) deviceTracker);
         const std::size_t BUF_SIZE = DT._BUF_SIZE;

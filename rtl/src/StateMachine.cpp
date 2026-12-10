@@ -11,6 +11,7 @@
 
 #include <scabbard/rtl/StateMachine.hpp>
 #include <scabbard/rtl/calls.hpp>
+#include <scabbard/rtl/globals.hpp>
 
 #include <algorithm>
 
@@ -193,7 +194,7 @@ void StateMachine::run(std::uint64_t remainder_quotient)
       break;
 
       default:
-        add_result(results,{Result::INTERNAL_ERROR, td, nullptr, "[scabbard.rtl.sm:Err] failed to recognize/handle trace type"});
+        add_result(results,{Result::INTERNAL_ERROR, (td->metadata) ? td : nullptr, nullptr, "[scabbard.rtl.sm:Err] failed to recognize/handle trace type"});
         break;
     }
     // if (td->data & ON_DEVICE) {
@@ -205,6 +206,8 @@ void StateMachine::run(std::uint64_t remainder_quotient)
     dbg_i++; //DEBUG
     trace.pop();
   }
+  if (dbg_j)
+    SCAB_SERR << "\n[scabbard.rtl.sm:DBG] state machine found " << dbg_j << "x instances of junk data (of "<< dbg_i <<" events processed this run)\n"; //DEBUG
 }
 
 
@@ -535,10 +538,10 @@ inline bool operator == (const StateMachine::Result& L, const StateMachine::Resu
   return ( (L.status == R.status)
       && ((L.first_td && R.first_td) 
             ? *(L.first_td->metadata) == *(R.first_td->metadata) 
-            : L.first_td.get() == R.first_td.get())
+            : L.first_td.get() == R.first_td.get()) // if both nullptr
       && ((L.second_td && R.second_td) 
             ? *(L.second_td->metadata) == *(R.second_td->metadata) 
-            : L.second_td.get() == R.second_td.get())
+            : L.second_td.get() == R.second_td.get()) // if both are nullptr
     );
 }
 
@@ -549,6 +552,8 @@ inline bool operator < (const StateMachine::Result& l, const StateMachine::Resul
     return true;
   if (l.status > r.status)
     return false;
+  if (not l.first_td)
+    return l.first_td.get() < r.first_td.get();
   //else l.status == r.status -> compare trace data's metadata
   return ((*(l.first_td->metadata) < *(r.first_td->metadata))
             || ((l.second_td && r.second_td) 

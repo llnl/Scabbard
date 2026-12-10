@@ -38,7 +38,6 @@
 #include <llvm/IR/DebugInfoMetadata.h>
 #include "llvm/IR/DIBuilder.h"
 #include <llvm/Support/Casting.h>
-#include <llvm/Support/Debug.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Transforms/Utils/Cloning.h>
 #include <llvm/Transforms/Utils/ModuleUtils.h>
@@ -69,6 +68,11 @@ namespace _DBG {
       }
       M.print(OS, nullptr);
       return filename;
+    }
+
+    auto verify_instrumentation(const llvm::Module& M, const std::string& module_note) -> void {
+      if (llvm::verifyModule(M,&llvm::errs()))
+        llvm::errs() << "\n[scabbard.instr:DBG_ERR] " << module_note << " module: \"" << M.getSourceFileName() << "\" failed validation!\n"; 
     }
   } //?namespace _DBG
 
@@ -251,8 +255,7 @@ protected:
   IntegerType* const u32Ty = nullptr;
   /// @brief a handy pointer to the oft used IR Integer Type unsigned 8-bit.
   IntegerType* const u8Ty = nullptr;
-  Type* const DTTy = nullptr;
-  StructType* const UserCallbackDataWrapperTy = nullptr;
+  
 public:
   IRHelper() = delete;
   IRHelper(Module& M) :
@@ -265,13 +268,7 @@ public:
     uIntPtrTy(IntegerType::get(M.getContext(), M.getDataLayout().getPointerSizeInBits())),
     u64Ty(IntegerType::get(M.getContext(), 64u)),
     u32Ty(IntegerType::get(M.getContext(), 32u)),
-    u8Ty(IntegerType::get(M.getContext(), 8u)),
-    DTTy(uIntPtrTy),
-    DT_EAC({DTTy,"scabbard.rtl.dt",0u,AttributeSet(),findPtrToDebugTypeByName(M,"ScabbardDeviceTracker")}),
-    UserCallbackDataWrapperTy(StructType::create(M.getContext(),
-          std::array<Type*,2u>{PtrTy, PtrTy},
-          "scabbard.instr.userCallbackDataWrapperTy",
-          false))
+    u8Ty(IntegerType::get(M.getContext(), 8u))
     {}
 
   friend class MetadataHandler;
@@ -290,7 +287,6 @@ public:
     Argument* getArg(Function* F) const;
     Argument* getArg(Function& F) const;    
   };
-  const ExtraArgConfig DT_EAC;
 
   struct DebugPatch {
     DenseMap<DISubprogram *, unsigned> FirstShiftedArg;                 // SP -> first renumbered arg number
@@ -354,6 +350,12 @@ protected:
 
   /// @brief set of all ctors and dtors in the module for quick reference
   std::set<const Function*> Module_tors;
+  /// @brief Type of the Device Tracker
+  Type* const DTTy = nullptr;
+  /// @brief Configuration for adding extra FN Param Args for passing around the device tracker
+  const ExtraArgConfig DT_EAC;
+  /// @brief Struct that represents the wrapper around a user's callback data (possibly obsolete)
+  StructType* const UserCallbackDataWrapperTy = nullptr;
 
 public:
 
@@ -361,7 +363,13 @@ public:
   using PtrOrigin = scabbard::InstrData;
 
   IScabbardInstrPass(Module& M, const Triple& TT)
-    : IRHelper(M), TARGET_TRIPLE(TT)
+    : IRHelper(M), TARGET_TRIPLE(TT),
+      DTTy(SCABBARD_DEVICE_TRACKER_IR_TY_GET(M.getContext())),
+      DT_EAC({DTTy,"scabbard.rtl.dt",0u,AttributeSet(),findPtrToDebugTypeByName(M,SCABBARD_DEVICE_TRACKER_DBG_TY_NAME)}),
+      UserCallbackDataWrapperTy(StructType::create(M.getContext(),
+            std::array<Type*,2u>{PtrTy, PtrTy},
+            "scabbard.instr.userCallbackDataWrapperTy",
+            false))
   {
     if (const auto ctors = M.getGlobalVariable("llvm.global_ctors")) { collect_tors(ctors); }
     if (const auto dtors = M.getGlobalVariable("llvm.global_dtors")) { collect_tors(dtors); }
@@ -635,16 +643,15 @@ protected:
               changed = true;
             }
     }
-    errs() << "\n[scabbard.instr.host.ScabClose:DBG] finished exit()'s";
+    // errs() << "\n[scabbard.instr.host.ScabClose:DBG] finished exit()'s"; //DEBUG
     if (auto mainFn = dyn_cast_or_null<Function>(M.getFunction("main"))) {
-      errs() << "\n[scabbard.instr.host.ScabClose:DBG] @main() found"; //DEBUG
-      if (verifyFunction(*mainFn, &errs())) errs() << "\n[scabbard.instr.host.ScabClose:DBG] main function is invalid"; //DEBUG
+      // errs() << "\n[scabbard.instr.host.ScabClose:DBG] @main() found"; //DEBUG
       SmallVector<ReturnInst*> Returns;
       for (auto& I : instructions(mainFn))
         if (auto* RI = dyn_cast<ReturnInst>(&I)) {
           Returns.push_back(RI);
         }
-      errs() << "\n[scabbard.instr.host.ScabClose:DBG] collected main()'s return's";//DEBUG
+      // errs() << "\n[scabbard.instr.host.ScabClose:DBG] collected main()'s return's";//DEBUG
       for (auto* RI : Returns) {
         auto ci = CallInst::Create(ScabbardRTL.scabbard_close, "", RI);
         setDebugLoc(ci,RI);
@@ -653,7 +660,7 @@ protected:
         changed = true;
       // errs() << "\n[scabbard.instr.host.ScabClose:DBG] finished main()'s return's";//DEBUG
     }
-    errs() << "\n[scabbard.instr.host.ScabClose:DBG] finished instrumenting in ScabbardClose()";//DEBUG
+    // errs() << "\n[scabbard.instr.host.ScabClose:DBG] finished instrumenting in ScabbardClose()";//DEBUG
     return changed;
   }
 
@@ -712,7 +719,6 @@ public:
       }
     } else 
       changed |= true;
-    errs() << "\n\n[scabbard.instr.host:DBG] tmp Module written to: \"" << _DBG::write_module_to_file(M,"host.postInstr") << "\"\n\n"; //DEBUG
     if (not instrumentScabbardClose(M)) {
       if (Function* close = dyn_cast_or_null<Function>(ScabbardRTL.scabbard_close.getCallee())) {
         close->eraseFromParent();
@@ -720,6 +726,7 @@ public:
     } else
       changed |= true;
 
+    _DBG::verify_instrumentation(M, "host"); //DEBUG
     errs() << "\n\n[scabbard.instr.host:DBG] Module written to: \"" << _DBG::write_module_to_file(M,"host.postInstr") << "\"\n\n"; //DEBUG
 
     return changed;
@@ -743,7 +750,8 @@ protected:
   bool APIInstr_Unsupported(const CallInst& CB, const StringRef APIName) const;
   bool APIInstr_LaunchKernel(CallBase& LCB, FunctionAnalysisManager& FAM);
   // AllocaInst* expand_param_args_alloc(const CallBase& CB, AllocaInst& alloc) const;
-  AllocaInst* create_or_expand_param_args_alloc(CallBase& CB, Value* arg) const;
+  // AllocaInst* create_or_expand_param_args_alloc(CallBase& CB, Value* ARG) const;
+  AllocaInst* create_or_expand_param_args_alloc(CallBase& CB, Value* ARG, unsigned ArgNo) const;
   Constant* getBestLocIDForUserCallback(CallBase& RegCallbackCI);
   bool APIInstr_HostCallback(CallBase& CB);
   bool APIInstr_HostFnLaunch(CallBase& CB);
@@ -1083,11 +1091,11 @@ public:
   /// @param MAM the analysis manager for above module
   /// @return \c bool - if the Module was changed at all
   virtual bool run(Module& M, ModuleAnalysisManager& MAM) final {
-    errs() << "\n[scabbard.instr.device:INFO] Instrumenting: \"" << M.getSourceFileName() << "\"\n"; //DEBUG
+    errs() << "\n[scabbard.instr.device:INFO] Instrumenting: \"" << M.getSourceFileName() << "\"\n";
+    errs() << "\n\n[scabbard.instr.device:DBG] Module written to: \"" << _DBG::write_module_to_file(M,"device.preInstr") << "\"\n\n"; //DEBUG
     bool changed = false;
     // initialize metadata object and get a copy of the temp global variable for storing the metadata in.
     GlobalVariable* MetadataVar = ScabbardRTL.Metadata.initializeMetadata(M, 0ull, this);
-    errs() << "\n\n[scabbard.instr.device:DBG] Module written to: \"" << _DBG::write_module_to_file(M,"device.preInstr") << "\"\n\n"; //DEBUG
     // determine if any local allocations are made in this module
     HasAllocas = [&]() {
       for (const Function& Fn : M)
@@ -1127,7 +1135,7 @@ public:
     else
       ScabbardRTL.Metadata.clean();
  
-
+    _DBG::verify_instrumentation(M,"device");
     errs() << "\n\n[scabbard.instr.device:DBG] Module written to: \"" << _DBG::write_module_to_file(M,"device.postInstr") << "\"\n\n"; //DEBUG
 
     return changed || alt_changed;
@@ -1353,7 +1361,7 @@ void IRHelper::insertAroundCallBase(CallInst* ci, CallBase& CB, LoopInfo& LI, Do
       }
       return NBB;
     }
-    errs() << "\n[scabbard.instr.irh.insertArCB.AfGT:DBG] BB has more than one use"; //DEBUG
+    // errs() << "\n[scabbard.instr.irh.insertArCB.AfGT:DBG] BB has more than one use"; //DEBUG
     auto* NBB = SplitCriticalEdge(CB.getParent(), BB, CriticalEdgeSplittingOptions(&DT,&LI));
     if (not NBB)
       return nullptr;
@@ -1371,7 +1379,7 @@ void IRHelper::insertAroundCallBase(CallInst* ci, CallBase& CB, LoopInfo& LI, Do
       }
       if (not InsertInFailPaths) 
         return;
-      errs() << "\n[scabbard.instr.irh.insertArCB:DBG] Invoke unwind"; //DEBUG
+      // errs() << "\n[scabbard.instr.irh.insertArCB:DBG] Invoke unwind"; //DEBUG
       return; //DEBUG
       auto* ci_clone = ci->clone();
       auto* NB = __insertAfterGoTo(ci,II->getUnwindDest());
@@ -1657,7 +1665,8 @@ bool ScabbardHostPassHip::runImpl(Module& M, ModuleAnalysisManager& MAM) {
       Function* NS = cloneWithExtraArg(*Stub, DT_EAC);
       
       IRBuilder<> DTSB(&*NS->getEntryBlock().getFirstNonPHIOrDbgOrAlloca());
-      auto* BufSlot = create_or_expand_param_args_alloc(*Launch,Launch->getArgOperand(5u)->stripPointerCasts());
+      auto* BufSlot = create_or_expand_param_args_alloc(*Launch,Launch->getArgOperand(5u)->stripPointerCasts(), 5u);
+      if (not BufSlot) continue;
 
       // IRBuilder<> DTSB(BufSlot->getNextNode());
       DTSB.CreateStore(DT_EAC.getArg(NS), BufSlot);
@@ -1784,7 +1793,7 @@ void IScabbardHostPass::registerRTL(Module& M) {
       FunctionType::get(
           VoidTy,
           std::array<Type*,3ull>{
-              PtrTy, PtrTy, LocDataTy
+              DTTy, PtrTy, LocDataTy
             },
           false
         )
@@ -2316,7 +2325,7 @@ bool ScabbardHostPassHip::APIInstr_Alloc(CallBase& CI, FunctionAnalysisManager& 
     auto _li = new LoadInst(PtrTy, ptr, "scabbard.instr.tmp."+CI.getName(),false, &CI);
     CallInst* ci = CreateRTLCallEx(CI, FAM, InstrData::ON_HOST | Data,
                                     _li, CI.getArgOperand(1ull), false);
-    errs() << "\n[scabbard.instr.host.amdhip.alloc:DBG] instrumenting: `" << getLocStr(CI) << '`'; //DEBUG
+    // errs() << "\n[scabbard.instr.host.amdhip.alloc:DBG] instrumenting: `" << getLocStr(CI) << '`'; //DEBUG
     auto li = new LoadInst(PtrTy, ptr, "scabbard.instr.allocLoad."+CI.getName(), false, ci);
     _li->replaceAllUsesWith(li);
     _li->eraseFromParent();
@@ -2464,141 +2473,232 @@ static std::optional<unsigned> numArgSlots(Value *V) {
   return std::nullopt;                                                   // unhandled: report it
 }
 
-AllocaInst* ScabbardHostPassHip::create_or_expand_param_args_alloc(CallBase& LCB, Value* ARG) const {
-  auto N = numArgSlots(ARG);
-  if (!N) { 
-    errs() << "\n[scabbard.instr.host.amdhip:DBG] kernel launch user args are not loaded from local frame\n```\n";
-    ARG->print(errs());
-    errs() << "\n```\n\n"
-           << "\n[scabbard.instr.host.amdhip:ERROR] Could not instrument kernel call (instrumentation failed)\n";
-    return nullptr; 
-  }
+// AllocaInst* ScabbardHostPassHip::create_or_expand_param_args_alloc(CallBase& LCB, Value* ARG) const {
+//   auto N = numArgSlots(ARG);
+//   if (!N) { 
+//     errs() << "\n[scabbard.instr.host.amdhip:DBG] kernel launch user args are not loaded from local frame (`" << *ARG <<"`)\n"; //DEBUG
+//     errs() << "\n[scabbard.instr.host.amdhip:ERROR] Could not instrument kernel call (instrumentation failed)\n";
+//     return nullptr; 
+//   }
 
-  Function *Fn = LCB.getFunction();
+//   Function *Fn = LCB.getFunction();
+//   IRBuilder<> EB(&*Fn->getEntryBlock().getFirstInsertionPt());
+//   EB.SetInstDebugLocation(&LCB);
+//   auto *BufSlot = EB.CreateAlloca(PtrTy, nullptr, "scabbard.instr.kl.DTAlloc");  
+//   auto *NewArr  = EB.CreateAlloca(ArrayType::get(PtrTy, *N + 1u), nullptr, "kernel_args"); 
+//   StoreInst* BufSlotStore = nullptr;
+
+//   auto __handle_lifetimes = [&](IntrinsicInst* II) -> void {
+//     IRBuilder<> IIB(II);
+//     switch (II->getIntrinsicID()) {
+//       case Intrinsic::lifetime_start:
+//         IIB.CreateLifetimeStart(BufSlot,IIB.getInt64(8u))->addParamAttr(1u, Attribute::NonNull);
+//         IIB.CreateLifetimeStart(NewArr,IIB.getInt64((*N+1u)*8u))->addParamAttr(1u, Attribute::NonNull);
+//         break;
+//       case Intrinsic::lifetime_end:
+//         IIB.CreateLifetimeEnd(BufSlot,IIB.getInt64(8u))->addParamAttr(1u, Attribute::NonNull);
+//         IIB.CreateLifetimeEnd(NewArr,IIB.getInt64((*N+1u)*8u))->addParamAttr(1u, Attribute::NonNull);
+//         break;
+//       default:
+//         break;
+//     }
+//     II->eraseFromParent();
+//   };
+
+//   if (*N > 0) {                                                    // there is an old array to re-home
+//     auto* Old = cast<AllocaInst>(ARG->stripPointerCasts());
+//     if (DT_EAC.Index) {                   // we want to insert at the end of the args
+//       assert(DT_EAC.Index == UINT32_MAX && "index is set to either the begining  or end");
+//       Instruction* InsertAfter = NewArr;
+//       for (Use& U : make_early_inc_range(Old->uses()))
+//         switch (U.getUser()->getValueID()) {
+//           case Instruction::Store + Value::InstructionVal:
+//           case Instruction::GetElementPtr + Value::InstructionVal:
+//             InsertAfter = cast<Instruction>(U.getUser());
+//           continue;
+//           case Instruction::Call + Value::InstructionVal:  // don't replace with tail in kernel call or llvm.lifetime
+//             if (auto* II = dyn_cast<IntrinsicInst>(U.getUser())) 
+//               __handle_lifetimes(II);
+//             continue;
+//           default:
+//             continue;
+//         }
+//       Old->replaceAllUsesWith(NewArr);
+//       Old->eraseFromParent();
+//       if (InsertAfter != NewArr)
+//         for (auto* U : InsertAfter->users())
+//           if (auto SI = dyn_cast<StoreInst>(U))
+//             InsertAfter = SI;
+//       IRBuilder<> IRB(InsertAfter->getNextNode());
+//       auto* GEP = IRB.CreateConstInBoundsGEP1_32(u8Ty, NewArr, (*N)*8u, "kernel_args.scabbard.rtl.dt");
+//       BufSlotStore = IRB.CreateStore(BufSlot,NewArr);
+//     } else {                              // we want to insert at the begining
+//       IRBuilder<> EBPA(&*Fn->getEntryBlock().getFirstNonPHIOrDbgOrAlloca());
+//       EBPA.SetInstDebugLocation(&LCB);
+//       // IRBuilder<> EBPA(cast<Instruction>(Old->use_begin()->getUser()));
+//       // BufSlotStore = EBPA.CreateStore(BufSlot,NewArr);
+//       Instruction* InsertBefore = nullptr;
+//       auto* Tail = EBPA.CreateConstInBoundsGEP1_32(u8Ty, NewArr, 8u, "kernel_args.tail");
+      
+//       auto tail_replacer = [&](auto& U) -> bool {
+//           switch (U.getUser()->getValueID()) {
+//             case Instruction::Store + Value::InstructionVal:
+//               if (not InsertBefore) InsertBefore = cast<Instruction>(U.getUser());
+//               return true;
+//             case Instruction::Call + Value::InstructionVal:  // don't replace with tail in kernel call or llvm.lifetime
+//               if (auto* II = dyn_cast<IntrinsicInst>(U.getUser()))
+//                 __handle_lifetimes(II);
+//             case Instruction::Invoke + Value::InstructionVal:
+//             case Value::ConstantExprVal: //for protecting a const expr in the kernelLaunch call obfuscated by the stripPointerCasts()
+//               return false;
+//             case Instruction::GetElementPtr + Value::InstructionVal:
+//               return (U.get() != Tail);
+//             default:
+//               llvm::errs() << "\n[scabbard.instr.host.amdhip.kl.paramInstr:DBG] did not account for: `" << *U.getUser() << '\n';//DEBUG
+//               return true;
+//           }
+//         };
+//       Old->replaceUsesWithIf(Tail, tail_replacer);
+//       Old->replaceAllUsesWith(NewArr);
+//       Old->eraseFromParent();
+      
+//       if (InsertBefore) {
+//         IRBuilder<> PS(InsertBefore);
+//         BufSlotStore = PS.CreateStore(BufSlot,NewArr);
+//         auto* NewTail = PS.CreateConstInBoundsGEP1_32(u8Ty, NewArr, 8u, "kernel_args.tail");
+//         Tail->replaceAllUsesWith(NewTail);
+//         if (auto* TailI = dyn_cast<Instruction>(Tail))
+//           TailI->eraseFromParent();
+//       } else
+//         BufSlotStore = EBPA.CreateStore(BufSlot,NewArr);
+
+//     }
+//   } else {
+//     IRBuilder<> BS(&LCB);
+//     BufSlotStore = BS.CreateStore(BufSlot,NewArr); 
+//     setDebugLoc(BufSlotStore,LCB);
+//     ARG->replaceAllUsesWith(NewArr);
+//   }
+
+//   if (BufSlotStore == nullptr)
+//     errs() << "\n[scabbard.instr.host.amdhip:ERROR] could not instrument kernel call (instrumentation failed)\n";
+
+//   return BufSlot;
+//   // AllocaInst* dtAlloc = nullptr;
+//   // if (auto argElmPtr = dyn_cast<GetElementPtrInst>(ARG)) { // case: >=2 function parameter length
+//   //   if (auto argAlloc = dyn_cast<AllocaInst>(argElmPtr->getPointerOperand())) {
+//   //     dtAlloc = expand_param_args_alloc(LCB, *argAlloc);
+//   //   } else {
+//   //     errs() << "\n[scabbard.instr.host.amdhip:ERROR] kernel launch user args could not be traced to param args construct allocation\n";
+//   //   }
+//   // } else if (auto argAlloc = dyn_cast<AllocaInst>(ARG)) { // case: single or zero function parameter length
+//   //   dtAlloc = expand_param_args_alloc(LCB, *argAlloc);
+//   // } else {
+//   //   errs() << "\n[scabbard.instr.host.amdhip:DBG] kernel launch user args are not loaded from local frame\n```\n";
+//   //   ARG->print(errs());
+//   //   errs() << "\n```\n\n";
+//   // }
+//   // if (dtAlloc == nullptr) {
+//   //   errs() << "\n[scabbard.instr.host.amdhip:ERROR] could not instrument kernel call (instrumentation failed)\n";
+//   // }
+//   // return dtAlloc;
+// }
+
+// AllocaInst* ScabbardHostPassHip::create_or_expand_param_args_alloc(CallBase& LCB, Value* ARG, unsigned ArgNo) const {
+//   auto N = numArgSlots(ARG);
+//   if (!N) { 
+//     errs() << "\n[scabbard.instr.host.amdhip:DBG] kernel launch user args are not loaded from local frame (`" << *ARG <<"`)\n"; //DEBUG
+//     errs() << "\n[scabbard.instr.host.amdhip:ERROR] Could not instrument kernel call (instrumentation failed)\n";
+//     return nullptr; 
+//   }
+
+//   const std::uint64_t PtrBytes = LCB.getModule()->getDataLayout().getPointerSize();
+//   const unsigned Idx = std::min<unsigned>(DT_EAC.Index, *N);
+
+//   Function *Fn = LCB.getFunction();
+//   IRBuilder<> EB(&*Fn->getEntryBlock().getFirstInsertionPt());
+//   EB.SetInstDebugLocation(&LCB);
+//   auto *BufSlot = EB.CreateAlloca(PtrTy, nullptr, "scabbard.instr.kl.DTAlloc");
+//   auto *NewArr  = EB.CreateAlloca(ArrayType::get(PtrTy, *N + 1u), nullptr, "kernel_args");
+//   auto slot = [&](IRBuilder<>& B, Value* Base, unsigned I) {
+//     return B.CreateConstInBoundsGEP1_32(PtrTy, Base, I);
+//   };
+//   AllocaInst* Old = (*N > 0u) ? cast<AllocaInst>(ARG->stripPointerCasts()) : nullptr;
+
+//   auto retargetLifetimes = [&]() {
+//     for (User* U : make_early_inc_range(Old->users())) {
+//       auto* II = dyn_cast<IntrinsicInst>(U);
+//       if (!II || !II->isLifetimeStartOrEnd()) continue;
+//       IRBuilder<> B(II);
+//       const bool Start = II->getIntrinsicID() == Intrinsic::lifetime_start;
+//       auto emit = [&](AllocaInst* A, std::uint64_t Bytes) {
+//         CallInst* C = Start ? B.CreateLifetimeStart(A, B.getInt64(Bytes))
+//                             : B.CreateLifetimeEnd(A, B.getInt64(Bytes));
+//         C->addParamAttr(1u, Attribute::NonNull);
+//       };
+//       emit(BufSlot, PtrBytes);
+//       emit(NewArr, (*N + 1u) * PtrBytes);
+//       II->eraseFromParent();
+//     }
+//   };
+
+//   IRBuilder<> LB(&LCB);                       // right before the launch
+//   LB.SetInstDebugLocation(&LCB);
+
+//   if (Old && (Idx == *N || (Idx == 0u && ARG == Old))) {
+//     retargetLifetimes();                      // zero-copy: old array becomes a view of the new one
+//     Value* Repl = NewArr;                     // append: old slot k == NewArr[k]
+//     if (Idx == 0u) {                          // prepend: old slot k == NewArr[k+1]
+//       IRBuilder<> EBPA(&*Fn->getEntryBlock().getFirstNonPHIOrDbgOrAlloca());
+//       EBPA.SetInstDebugLocation(&LCB);
+//       Repl = slot(EBPA, NewArr, 1u);
+//     }
+//     Old->replaceUsesWithIf(Repl, [&](Use& U) { return U.getUser() != &LCB; });
+//     LCB.getArgOperandUse(ArgNo).set(NewArr);  // only this operand, never RAUW on a constant
+//     Old->eraseFromParent();
+//   } else {                                    // middle index, or N == 0: copy at the launch
+//     if (Old)
+//       for (unsigned k = 0; k < *N; ++k)
+//         LB.CreateStore(LB.CreateLoad(PtrTy, slot(LB, Old, k)),
+//                        slot(LB, NewArr, k + (k >= Idx ? 1u : 0u)));
+//     LCB.getArgOperandUse(ArgNo).set(NewArr);
+//   }
+//   LB.CreateStore(BufSlot, slot(LB, NewArr, Idx));   // the new slot = &BufSlot
+//   return BufSlot;
+// }
+
+AllocaInst* ScabbardHostPassHip::create_or_expand_param_args_alloc(CallBase& LCB, Value* ARG, unsigned ArgNo) const {
+  auto N = numArgSlots(ARG);
+  if (!N) { /* your existing error block */ return nullptr; }
+
+  const unsigned Idx = std::min<unsigned>(DT_EAC.Index, *N);
+
+  Function* Fn = LCB.getFunction();
   IRBuilder<> EB(&*Fn->getEntryBlock().getFirstInsertionPt());
   EB.SetInstDebugLocation(&LCB);
-  auto *BufSlot = EB.CreateAlloca(PtrTy, nullptr, "scabbard.instr.kl.DTAlloc");  
-  auto *NewArr  = EB.CreateAlloca(ArrayType::get(PtrTy, *N + 1u), nullptr, "kernel_args"); 
-  StoreInst* BufSlotStore = nullptr;
-
-  auto __handle_lifetimes = [&](IntrinsicInst* II) -> void {
-    IRBuilder<> IIB(II);
-    switch (II->getIntrinsicID()) {
-      case Intrinsic::lifetime_start:
-        IIB.CreateLifetimeStart(BufSlot,IIB.getInt64(8u))->addParamAttr(1u, Attribute::NonNull);
-        IIB.CreateLifetimeStart(NewArr,IIB.getInt64((*N+1u)*8u))->addParamAttr(1u, Attribute::NonNull);
-        break;
-      case Intrinsic::lifetime_end:
-        IIB.CreateLifetimeEnd(BufSlot,IIB.getInt64(8u))->addParamAttr(1u, Attribute::NonNull);
-        IIB.CreateLifetimeEnd(NewArr,IIB.getInt64((*N+1u)*8u))->addParamAttr(1u, Attribute::NonNull);
-        break;
-      default:
-        break;
-    }
-    II->eraseFromParent();
+  auto* BufSlot = EB.CreateAlloca(PtrTy, nullptr, "scabbard.instr.kl.DTAlloc");
+  auto* NewArr  = EB.CreateAlloca(ArrayType::get(PtrTy, *N + 1u), nullptr, "kernel_args");
+  auto slot = [&](IRBuilder<>& B, Value* Base, unsigned I) {
+    return B.CreateConstInBoundsGEP1_32(PtrTy, Base, I);
   };
 
-  if (*N > 0) {                                                    // there is an old array to re-home
-    auto* Old = cast<AllocaInst>(ARG->stripPointerCasts());
-    if (DT_EAC.Index) {                   // we want to insert at the end of the args
-      assert(DT_EAC.Index == UINT32_MAX && "index is set to either the begining  or end");
-      Instruction* InsertAfter = NewArr;
-      for (Use& U : make_early_inc_range(Old->uses()))
-        switch (U.getUser()->getValueID()) {
-          case Instruction::Store + Value::InstructionVal:
-          case Instruction::GetElementPtr + Value::InstructionVal:
-            InsertAfter = cast<Instruction>(U.getUser());
-          continue;
-          case Instruction::Call + Value::InstructionVal:  // don't replace with tail in kernel call or llvm.lifetime
-            if (auto* II = dyn_cast<IntrinsicInst>(U.getUser())) 
-              __handle_lifetimes(II);
-            continue;
-          default:
-            continue;
-        }
-      Old->replaceAllUsesWith(NewArr);
-      Old->eraseFromParent();
-      if (InsertAfter != NewArr)
-        for (auto* U : InsertAfter->users())
-          if (auto SI = dyn_cast<StoreInst>(U))
-            InsertAfter = SI;
-      IRBuilder<> IRB(InsertAfter->getNextNode());
-      auto* GEP = IRB.CreateConstInBoundsGEP1_32(u8Ty, NewArr, (*N)*8u, "kernel_args.scabbard.rtl.dt");
-      BufSlotStore = IRB.CreateStore(BufSlot,NewArr);
-    } else {                              // we want to insert at the begining
-      IRBuilder<> EBPA(&*Fn->getEntryBlock().getFirstNonPHIOrDbgOrAlloca());
-      EBPA.SetInstDebugLocation(&LCB);
-      // IRBuilder<> EBPA(cast<Instruction>(Old->use_begin()->getUser()));
-      // BufSlotStore = EBPA.CreateStore(BufSlot,NewArr);
-      Instruction* InsertBefore = nullptr;
-      auto* Tail = EBPA.CreateConstInBoundsGEP1_32(u8Ty, NewArr, 8u, "kernel_args.tail");
-      
-      auto tail_replacer = [&](auto& U) -> bool {
-          switch (U.getUser()->getValueID()) {
-            case Instruction::Store + Value::InstructionVal:
-              if (not InsertBefore) InsertBefore = cast<Instruction>(U.getUser());
-              return true;
-            case Instruction::Call + Value::InstructionVal:  // don't replace with tail in kernel call or llvm.lifetime
-              if (auto* II = dyn_cast<IntrinsicInst>(U.getUser()))
-                __handle_lifetimes(II);
-            case Instruction::Invoke + Value::InstructionVal:
-            case Value::ConstantExprVal: //for protecting a const expr in the kernelLaunch call obfuscated by the stripPointerCasts()
-              return false;
-            case Instruction::GetElementPtr + Value::InstructionVal:
-              return (U.get() != Tail);
-            default:
-              llvm::errs() << "\n[scabbard.instr.host.amdhip.kl.paramInstr:DBG] did not account for: `" << *U.getUser() << '\n';//DEBUG
-              return true;
-          }
-        };
-      Old->replaceUsesWithIf(Tail, tail_replacer);
-      Old->replaceAllUsesWith(NewArr);
-      Old->eraseFromParent();
-      
-      if (InsertBefore) {
-        IRBuilder<> PS(InsertBefore);
-        BufSlotStore = PS.CreateStore(BufSlot,NewArr);
-        auto* NewTail = PS.CreateConstInBoundsGEP1_32(u8Ty, NewArr, 8u, "kernel_args.tail");
-        Tail->replaceAllUsesWith(NewTail);
-        if (auto* TailI = dyn_cast<Instruction>(NewTail))
-          TailI->eraseFromParent();
-      } else
-        BufSlotStore = EBPA.CreateStore(BufSlot,NewArr);
-
-    }
-  } else {
-    IRBuilder<> BS(&LCB);
-    BufSlotStore = BS.CreateStore(BufSlot,NewArr); 
-    setDebugLoc(BufSlotStore,LCB);
-    ARG->replaceAllUsesWith(NewArr);
+  IRBuilder<> LB(&LCB);                                   // right before the launch
+  LB.SetInstDebugLocation(&LCB);
+  if (*N > 0u) {
+    Value* Old = ARG->stripPointerCasts();                // untouched: other launches may still use it
+    for (unsigned k = 0; k < *N; ++k)
+      LB.CreateStore(LB.CreateLoad(PtrTy, slot(LB, Old, k)),
+                     slot(LB, NewArr, k + (k >= Idx ? 1u : 0u)));
   }
-
-  if (BufSlotStore == nullptr)
-    errs() << "\n[scabbard.instr.host.amdhip:ERROR] could not instrument kernel call (instrumentation failed)\n";
-
+  LB.CreateStore(BufSlot, slot(LB, NewArr, Idx));         // the new slot = &BufSlot
+  LCB.getArgOperandUse(ArgNo).set(NewArr);                // only this launch's args operand
   return BufSlot;
-  // AllocaInst* dtAlloc = nullptr;
-  // if (auto argElmPtr = dyn_cast<GetElementPtrInst>(ARG)) { // case: >=2 function parameter length
-  //   if (auto argAlloc = dyn_cast<AllocaInst>(argElmPtr->getPointerOperand())) {
-  //     dtAlloc = expand_param_args_alloc(LCB, *argAlloc);
-  //   } else {
-  //     errs() << "\n[scabbard.instr.host.amdhip:ERROR] kernel launch user args could not be traced to param args construct allocation\n";
-  //   }
-  // } else if (auto argAlloc = dyn_cast<AllocaInst>(ARG)) { // case: single or zero function parameter length
-  //   dtAlloc = expand_param_args_alloc(LCB, *argAlloc);
-  // } else {
-  //   errs() << "\n[scabbard.instr.host.amdhip:DBG] kernel launch user args are not loaded from local frame\n```\n";
-  //   ARG->print(errs());
-  //   errs() << "\n```\n\n";
-  // }
-  // if (dtAlloc == nullptr) {
-  //   errs() << "\n[scabbard.instr.host.amdhip:ERROR] could not instrument kernel call (instrumentation failed)\n";
-  // }
-  // return dtAlloc;
 }
 
 
 bool ScabbardHostPassHip::APIInstr_LaunchKernel(CallBase& LCB, FunctionAnalysisManager& FAM) {
+  AllocaInst* dtAlloc = create_or_expand_param_args_alloc(LCB, LCB.getArgOperand(5u)->stripPointerCasts(), 5u);
+  if (not dtAlloc) return false;
   // instrument in `scabbard.trace.register_job` before this function and instrument in `scabbard.trace.register_job_callback` after this function call
   auto regFn = CallInst::Create(
       ScabbardRTL.register_job.getFunctionType(),
@@ -2615,8 +2715,7 @@ bool ScabbardHostPassHip::APIInstr_LaunchKernel(CallBase& LCB, FunctionAnalysisM
   //               ? metadata.trace(F, CI.getDebugLoc(), ModuleType::HOST) 
   //               : MetadataHandler::get_hipAPI_loc());
   auto regCbFn = CallInst::Create(
-      ScabbardRTL.register_job_callback.getFunctionType(),
-      ScabbardRTL.register_job_callback.getCallee(),
+      ScabbardRTL.register_job_callback,
       std::array<Value*,3ull>{
           regFn,
           LCB.getArgOperand(7ull),
@@ -2628,7 +2727,6 @@ bool ScabbardHostPassHip::APIInstr_LaunchKernel(CallBase& LCB, FunctionAnalysisM
   insertAroundCallBase(regCbFn,LCB,LI,DT,false,true);
   setDebugLoc(regCbFn,LCB); //might cause issues if in a device stub
   // trace back args var and expand it to include the pointer to the DeviceTracker that is returned as the result of `scabbard.trace.register_job` as the last parameter
-  AllocaInst* dtAlloc = create_or_expand_param_args_alloc(LCB, LCB.getArgOperand(5ull));
   auto dtStore = new StoreInst(regFn, dtAlloc, &LCB);
   setDebugLoc(dtStore,LCB); //might cause issues if in a device stub
   // auto dtParamStore = new StoreInst(dtAlloc, dtAlloc, &LCB);
@@ -2998,44 +3096,78 @@ bool IScabbardDevicePass::runImpl(Function& F, FunctionAnalysisManager& FAM) {
   return changed;
 }
 
+// inline bool IScabbardDevicePass::expandFnParams(Module& M) const {
+//   // expand the signatures of all relevant fn's
+//   // (this requires cloning and RAUW since llvm ir fn sigs are immutable)
+//   DebugPatch DP;
+//   SmallVector<Function*> to_expand;
+//   for (auto& Fn : M) if (isInstrumentableFn(Fn)) to_expand.push_back(&Fn);
+//   SmallVector<std::pair<Function*, Function*>> clones;
+
+//   for (auto* OldFn : to_expand) clones.emplace_back(OldFn, cloneWithExtraArg(*OldFn, DT_EAC, &DP));
+//   for (auto [OldFn, NewFn] : clones) {
+//     SmallVector<std::tuple<CallBase*,Value*,Argument*>> cb_to_replace;
+//     for (auto& U : OldFn->uses())
+//       if (auto CB = dyn_cast<CallBase>(U.getUser())) {
+//         auto Caller = CB->getCaller();
+//         if (CB->isCallee(&U))
+//           cb_to_replace.emplace_back(CB,NewFn,DT_EAC.getArg(Caller));
+//       } else if (auto GA = dyn_cast<GlobalAlias>(U.getUser())) {
+//         for (auto& _U : GA->uses())
+//           if (auto CB = dyn_cast<CallBase>(_U.getUser())) {
+//             auto Caller = CB->getCaller();
+//             if (CB->isCallee(&_U))
+//               cb_to_replace.emplace_back(CB,GA,DT_EAC.getArg(Caller));
+//           }
+//       }
+
+//     for (auto [CB, TargFn, Arg] : cb_to_replace)
+//       rebuildCallWithExtraArg(*CB, FunctionCallee(NewFn->getFunctionType(), TargFn), Arg, DT_EAC);
+
+//     OldFn->replaceAllUsesWith(NewFn);
+//     OldFn->eraseFromParent();
+//   }
+//   if (to_expand.size() > 0u) {
+//     finishDebugPatch(M,DP);
+//     return true;
+//   }
+//   return false;
+// }
+
 inline bool IScabbardDevicePass::expandFnParams(Module& M) const {
-  // expand the signatures of all relevant fn's
-  // (this requires cloning and RAUW since llvm ir fn sigs are immutable)
   SmallVector<Function*> to_expand;
+  for (auto& Fn : M) if (isInstrumentableFn(Fn)) to_expand.push_back(&Fn);
+  if (to_expand.empty()) return false;
+
   DebugPatch DP;
-  for (auto& Fn : M)
-    if (isInstrumentableFn(Fn)) // only expand instrumentable fn's
-      to_expand.push_back(&Fn);
-  // SmallVector<std::pair<Function*, Function*>> to_replace;
-  for (auto* OldFn : to_expand) {
-    auto NewFn = cloneWithExtraArg(*OldFn, DT_EAC, &DP);
+  SmallVector<std::pair<Function*, Function*>> clones;
+  for (auto* F : to_expand) clones.emplace_back(F, cloneWithExtraArg(*F, DT_EAC, &DP));
 
-    SmallVector<std::tuple<CallBase*,Value*,Argument*>> cb_to_replace;
-    for (auto& U : OldFn->uses())
-      if (auto CB = dyn_cast<CallBase>(U.getUser())) {
-        auto Caller = CB->getCaller();
-        if (CB->isCallee(&U))
-          cb_to_replace.emplace_back(CB,NewFn,DT_EAC.getArg(Caller));
-      } else if (auto GA = dyn_cast<GlobalAlias>(U.getUser())) {
-        for (auto& _U : GA->uses())
-          if (auto CB = dyn_cast<CallBase>(_U.getUser())) {
-            auto Caller = CB->getCaller();
-            if (CB->isCallee(&_U))
-              cb_to_replace.emplace_back(CB,GA,Caller->getArg(DT_EAC.Index));
-          }
-      }
-
-    for (auto [CB, TargFn, Arg] : cb_to_replace)
-      rebuildCallWithExtraArg(*CB, FunctionCallee(NewFn->getFunctionType(), TargFn), Arg, DT_EAC);
-
+  for (auto [OldFn, NewFn] : clones) {
+    SmallVector<std::tuple<CallBase*, Value*, Value*>> work;
+    const auto collect = [&, &_NewFn=NewFn](CallBase* CB, Value* Callee) {
+      Function* Caller = CB->getCaller();
+      Value* DT = Caller->hasFnAttribute("scabbard.instr.extended")
+                    ? static_cast<Value*>(DT_EAC.getArg(Caller))
+                    : ConstantInt::get(DTTy, 0u);
+      if (!isa<Argument>(DT))
+        errs() << "\n[scabbard.instr.device:WARN] un-instrumented caller `" << Caller->getName()
+               << "` calls `" << _NewFn->getName() << "`; passing a null tracker\n";
+      work.emplace_back(CB, Callee, DT);
+    };
+    for (Use& U : OldFn->uses()) {
+      if (auto* CB = dyn_cast<CallBase>(U.getUser())) { if (CB->isCallee(&U)) collect(CB, NewFn); }
+      else if (auto* GA = dyn_cast<GlobalAlias>(U.getUser()))
+        for (Use& GU : GA->uses())
+          if (auto* CB = dyn_cast<CallBase>(GU.getUser()); CB && CB->isCallee(&GU)) collect(CB, GA);
+    }
+    for (auto [CB, Callee, DT] : work)
+      rebuildCallWithExtraArg(*CB, FunctionCallee(NewFn->getFunctionType(), Callee), DT, DT_EAC);
     OldFn->replaceAllUsesWith(NewFn);
     OldFn->eraseFromParent();
   }
-  if (to_expand.size() > 0u) {
-    finishDebugPatch(M,DP);
-    return true;
-  }
-  return false;
+  finishDebugPatch(M, DP);
+  return true;
 }
 
 IScabbardDevicePass::PtrOrigin IScabbardDevicePass::getPtrOrigin(LoopInfo& LI, Value* Ptr, const Value** Object) const {

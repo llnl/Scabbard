@@ -207,7 +207,7 @@ struct TraceData {
   __device__ 
   TraceData(const LTime_t time_stamp_, InstrData data_, 
             const jobId_t& JOB_ID, const dim3& blockId_, const dim3 threadId_,
-            const std::uintptr_t ptr_, const void*const metadata_, 
+            const std::uintptr_t ptr_, const SrcMetadata*const metadata_, 
             const std::size_t size_=0ull)
     : time_stamp(time_stamp_), data(data_), threadId(JOB_ID, blockId_, threadId_),
       ptr(ptr_), metadata((SrcMetadata*)metadata_), _OPT_DATA(size_)

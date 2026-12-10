@@ -13,6 +13,7 @@
 
 #include <scabbard/Enums.hpp>
 #include <scabbard/instr-names.def>
+#include <scabbard/rtl/DeviceTracker.hpp>
 
 #include <hip/hip_runtime.h>
 #include <hip/hip_runtime_api.h>
@@ -20,6 +21,11 @@
 
 namespace scabbard {
   namespace rtl {
+
+    typedef SCABBARD_DEVICE_TRACKER_CPP_TY DT_t;
+    typedef SCABBARD_DEVICE_TRACKER_PTR_CPP_TY DT_ptr_t;
+    typedef SCABBARD_DEVICE_TRACKER_PTR_CONST_CPP_TY DT_ptrc_t;
+    typedef SrcMetadata SrcId_t;
   
     /**
      * @brief setup the scabbard system.
@@ -42,10 +48,10 @@ namespace scabbard {
     namespace device {
       
       __device__
-      void trace_append$mem(std::uintptr_t deviceTracker, const InstrData data, const void*const PTR, const void*const SRC_ID) 
+      void trace_append$mem(DT_ptrc_t deviceTracker, const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID) 
         asm (SCABBARD_DEVICE_CALLBACK_APPEND_NAME);
       __device__ 
-      void trace_append$alloc(std::uintptr_t deviceTracker, const InstrData data, const void*const PTR, const void*const SRC_ID, const std::size_t SIZE) 
+      void trace_append$alloc(DT_ptrc_t deviceTracker, const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID, const std::size_t SIZE) 
         asm (SCABBARD_DEVICE_CALLBACK_APPEND_EXT_NAME);
 
       __device__
@@ -58,16 +64,16 @@ namespace scabbard {
     namespace host {
 
       __host__ 
-      void trace_append$mem(const InstrData data, const void*const PTR, const void* const SRC_ID) 
+      void trace_append$mem(const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID) 
         asm (SCABBARD_HOST_CALLBACK_APPEND_NAME);
       __host__ 
-      void trace_append$mem$cond(InstrData data, const void*const PTR, const void* const SRC_ID) 
+      void trace_append$mem$cond(InstrData data, const void*const PTR, const SrcId_t*const SRC_ID) 
         asm (SCABBARD_HOST_CALLBACK_APPEND_COND_NAME);
       __host__ 
-      void trace_append$alloc(const InstrData data, const void*const PTR, const void* const SRC_ID, const std::size_t SIZE) 
+      void trace_append$alloc(const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID, const std::size_t SIZE) 
         asm (SCABBARD_HOST_CALLBACK_APPEND_EXT_NAME);
       __host__ 
-      void trace_append$alloc$cond(const InstrData data, const void*const PTR, const void* const SRC_ID, const std::size_t SIZE) 
+      void trace_append$alloc$cond(const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID, const std::size_t SIZE) 
         asm (SCABBARD_HOST_CALLBACK_APPEND_EXT_COND_NAME);
       __host__
       void dbg_print(std::uint64_t value) 
@@ -85,7 +91,7 @@ namespace scabbard {
      *        That will be passed into the kernel and through all user defined kernel functions.
      */
     __host__
-    std::uintptr_t job(hipStream_t STREAM)
+    DT_ptrc_t job(hipStream_t STREAM)
       asm (SCABBARD_CALLBACK_REGISTER_JOB_NAME);
 
     /**
@@ -94,7 +100,7 @@ namespace scabbard {
      *        That will be passed into the kernel and through all user defined kernel functions.
      */
     __host__
-    std::uintptr_t job_stub(hipStream_t STREAM, std::uintptr_t*const dt)
+    DT_ptrc_t job_stub(hipStream_t STREAM, DT_ptr_t*const dt)
       asm (SCABBARD_CALLBACK_REGISTER_JOB_IN_STUB_NAME);
     
     
@@ -104,7 +110,7 @@ namespace scabbard {
      *        and rebalance the logical vector clock.
      */
     __host__
-    void job_callback(void* dt, hipStream_t stream, const void*const SRC_ID)
+    void job_callback(DT_ptrc_t dt, hipStream_t stream, const SrcId_t*const SRC_ID)
       asm (SCABBARD_CALLBACK_REGISTER_JOB_CALLBACK_NAME);
 
     /**
@@ -113,7 +119,7 @@ namespace scabbard {
      */
     __host__
     hipError_t user_callback(hipStream_t stream, const hipStreamCallback_t usrCallbackFn, void*const usrData,  
-                                      unsigned int flags, const void*const SRC_ID)
+                                      unsigned int flags, const SrcId_t*const SRC_ID)
       asm (SCABBARD_CALLBACK_REGISTER_USER_CALLBACK_NAME);
     
       /**
@@ -122,7 +128,7 @@ namespace scabbard {
      */
     __host__
     hipError_t user_hostFn_launch(hipStream_t stream, const hipHostFn_t usrCallbackFn, 
-                                        void*const usrData, const void*const SRC_ID)
+                                        void*const usrData, const SrcId_t*const SRC_ID)
       asm (SCABBARD_CALLBACK_REGISTER_USER_HOST_FN_LAUNCH_NAME);
 
     } //?namespace reg
