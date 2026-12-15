@@ -62,6 +62,8 @@ void StateMachine::run(std::uint64_t remainder_quotient)
     {
       // << ======= Driver Events ======= >> 
 
+      case ON_HOST | SYNC_EVENT | ON_DEVICE:
+        SCAB_SERR << "\n[scabbard.rtl.sm:DBG] host function running at: t=" << td->time_stamp << ", tid=0x" <<std::hex << td->threadId.host <<  ", sid=0x"<< td->ptr << std::dec << endl(); //DEBUG
       case ON_HOST | SYNC_EVENT: 
         sync_to_zone<Zone_t::HOST_CONTROL>(td);
         break;
@@ -552,7 +554,7 @@ inline bool operator < (const StateMachine::Result& l, const StateMachine::Resul
     return true;
   if (l.status > r.status)
     return false;
-  if (not l.first_td)
+  if (not l.first_td || not r.first_td)
     return l.first_td.get() < r.first_td.get();
   //else l.status == r.status -> compare trace data's metadata
   return ((*(l.first_td->metadata) < *(r.first_td->metadata))

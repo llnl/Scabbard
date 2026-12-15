@@ -248,25 +248,44 @@ namespace scabbard {
       if (dvClk > SCAB_RUNTIME.vClk)
         SCAB_RUNTIME.vClk = dvClk;
     }
+    [[clang::disable_sanitizer_instrumentation, gnu::used, gnu::retain, gnu::noinline]] 
+    __host__
+    void scabbard_stream_callbackFn(void* dt_)
+    {
+      // mark the device tracker as finished for the SCAB_RUNTIME to take care of during next device upkeep cycle
+      device::DeviceTracker* dt = (device::DeviceTracker*) dt_;
+      dt->finished = true;
+      // rebalance logical vClk
+      const size_t dvClk = dt->vClk;
+      if (dvClk > SCAB_RUNTIME.vClk)
+        SCAB_RUNTIME.vClk = dvClk;
+    }
 
     [[clang::disable_sanitizer_instrumentation, gnu::used, gnu::retain, gnu::noinline]] 
     __host__
     void job_callback(DT_ptrc_t dt, hipStream_t stream, const SrcId_t*const SRC_ID)
     {
       // device::DeviceTracker* dt = (device::DeviceTracker*) dt_;
-      auto hipRes = hipStreamAddCallback(stream, scabbard_stream_callback, dt, 0u);
+      // auto hipRes = hipStreamAddCallback(stream, scabbard_stream_callback, dt, 0u);
+      auto hipRes = hipLaunchHostFunc(stream, scabbard_stream_callbackFn, dt);
       if (hipRes != hipSuccess) {
         SCAB_SERR << "\n[scabbard.rtl:ERROR] failed to register callback on "
                      "{stream: "<< jobId_t::hash_stream_ptr(stream) << ", "
                       "job: " << dt->JOB_ID.JOB  << "}\n" << endl();
       }
-      host::trace_append$alloc(
+      host::trace_append$ext(
           (InstrData)(LAUNCH_EVENT | ON_HOST | _OPT_USED),
           stream,
           SRC_ID,
           dt->JOB_ID.JOB
         );
     }
+
+    // void _DBG_print_thread(const std::string& message) {  //DEBUG
+    //   SCAB_SERR << "\n[scabbard.rtl.register:DBG] thread: 0x"   //DEBUG
+    //             << std::hex << std::hash<std::thread::id>{}(std::this_thread::get_id()) << std::dec //DEBUG
+    //             << " msg: \"" << message << "\"\n"; //DEBUG
+    // }
 
     [[clang::disable_sanitizer_instrumentation, gnu::used, gnu::retain, gnu::noinline]] 
     __host__
@@ -280,12 +299,13 @@ namespace scabbard {
       };
       hipStreamCallback_t wrapper = [](hipStream_t _stream, hipError_t _err, void* data) -> void {
         DataWrapper_t* dataWrapper = (DataWrapper_t*)data;
-        host::trace_append$mem((InstrData)(InstrData::ON_HOST | InstrData::SYNC_EVENT),
+        host::trace_append((InstrData)(InstrData::ON_HOST | InstrData::SYNC_EVENT),
                                 _stream,
                                 dataWrapper->SRC_ID);
         dataWrapper->usrCallbackFn(_stream, _err, dataWrapper->usrData);
         delete dataWrapper;
       };
+
       DataWrapper_t* dataWrapper = new DataWrapper_t{usrCallbackFn, usrData, SRC_ID};
 
       return hipStreamAddCallback(stream, wrapper, dataWrapper, flags);
@@ -304,12 +324,13 @@ namespace scabbard {
       };
       hipHostFn_t wrapper = [](void* data) -> void {
         DataWrapper_t* dataWrapper = (DataWrapper_t*)data;
-        host::trace_append$mem((InstrData)(InstrData::ON_HOST | InstrData::SYNC_EVENT),
+        host::trace_append((InstrData)(InstrData::ON_HOST | InstrData::SYNC_EVENT /*DEBUG*/|InstrData::ON_DEVICE),
                                 dataWrapper->stream,
                                 dataWrapper->SRC_ID);
         dataWrapper->usrCallbackFn(dataWrapper->usrData);
         delete dataWrapper;
       };
+
       DataWrapper_t* dataWrapper = new DataWrapper_t{stream, usrCallbackFn, usrData, SRC_ID};
 
       return hipLaunchHostFunc(stream, wrapper, dataWrapper);
@@ -331,7 +352,7 @@ namespace scabbard {
 
       [[clang::disable_sanitizer_instrumentation, gnu::used, gnu::retain, gnu::noinline]]
       __host__
-      void trace_append$mem(const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID)
+      void trace_append(const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID)
       {
         SCAB_RUNTIME.append(
             TraceData(
@@ -347,7 +368,7 @@ namespace scabbard {
 
       [[clang::disable_sanitizer_instrumentation, gnu::used, gnu::retain, gnu::noinline]] 
       __host__
-      void trace_append$mem$cond(InstrData data, const void*const PTR, const SrcId_t*const SRC_ID)
+      void trace_append$cond(InstrData data, const void*const PTR, const SrcId_t*const SRC_ID)
       {
         hipPointerAttribute_t attrs;
         const auto status = hipPointerGetAttributes(&attrs,PTR);
@@ -362,7 +383,7 @@ namespace scabbard {
             case hipMemoryTypeDevice:
             case hipMemoryTypeManaged:
             case hipMemoryTypeUnified:
-              trace_append$mem(data, PTR, SRC_ID);
+              trace_append(data, PTR, SRC_ID);
               return;
             }
         } else {
@@ -376,7 +397,7 @@ namespace scabbard {
 
       [[clang::disable_sanitizer_instrumentation, gnu::used, gnu::retain, gnu::noinline]]
       __host__
-      void trace_append$alloc(const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID, const std::size_t SIZE)
+      void trace_append$ext(const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID, const std::size_t SIZE)
       {
         SCAB_RUNTIME.append(
             TraceData(
@@ -392,7 +413,7 @@ namespace scabbard {
 
       [[clang::disable_sanitizer_instrumentation, gnu::used, gnu::retain, gnu::noinline]]
       __host__
-      void trace_append$alloc$cond(const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID, const std::size_t SIZE)
+      void trace_append$ext$cond(const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID, const std::size_t SIZE)
       {
         hipPointerAttribute_t attrs;
         const auto status = hipPointerGetAttributes(&attrs,PTR);
@@ -407,7 +428,7 @@ namespace scabbard {
             case hipMemoryTypeDevice:
             case hipMemoryTypeManaged:
             case hipMemoryTypeUnified:
-              trace_append$alloc(data, PTR, SRC_ID, SIZE);
+              trace_append$ext(data, PTR, SRC_ID, SIZE);
               return;
             }
         } else {

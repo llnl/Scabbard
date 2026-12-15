@@ -48,10 +48,10 @@ namespace scabbard {
     namespace device {
       
       __device__
-      void trace_append$mem(DT_ptrc_t deviceTracker, const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID) 
+      void trace_append(DT_ptrc_t deviceTracker, const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID) 
         asm (SCABBARD_DEVICE_CALLBACK_APPEND_NAME);
       __device__ 
-      void trace_append$alloc(DT_ptrc_t deviceTracker, const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID, const std::size_t SIZE) 
+      void trace_append$ext(DT_ptrc_t deviceTracker, const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID, const std::size_t SIZE) 
         asm (SCABBARD_DEVICE_CALLBACK_APPEND_EXT_NAME);
 
       __device__
@@ -64,16 +64,16 @@ namespace scabbard {
     namespace host {
 
       __host__ 
-      void trace_append$mem(const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID) 
+      void trace_append(const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID) 
         asm (SCABBARD_HOST_CALLBACK_APPEND_NAME);
       __host__ 
-      void trace_append$mem$cond(InstrData data, const void*const PTR, const SrcId_t*const SRC_ID) 
+      void trace_append$cond(InstrData data, const void*const PTR, const SrcId_t*const SRC_ID) 
         asm (SCABBARD_HOST_CALLBACK_APPEND_COND_NAME);
       __host__ 
-      void trace_append$alloc(const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID, const std::size_t SIZE) 
+      void trace_append$ext(const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID, const std::size_t SIZE) 
         asm (SCABBARD_HOST_CALLBACK_APPEND_EXT_NAME);
       __host__ 
-      void trace_append$alloc$cond(const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID, const std::size_t SIZE) 
+      void trace_append$ext$cond(const InstrData data, const void*const PTR, const SrcId_t*const SRC_ID, const std::size_t SIZE) 
         asm (SCABBARD_HOST_CALLBACK_APPEND_EXT_COND_NAME);
       __host__
       void dbg_print(std::uint64_t value) 

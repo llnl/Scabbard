@@ -2745,58 +2745,97 @@ Constant* ScabbardHostPassHip::getBestLocIDForUserCallback(CallBase& CB) {
 
 bool ScabbardHostPassHip::APIInstr_HostCallback(CallBase& CB) {
   CallBase* cb = nullptr;
-  if (auto _II = dyn_cast<InvokeInst>(&CB)) {
-    cb = InvokeInst::Create(
+  switch (CB.getOpcode()) {
+    case Instruction::Invoke: {
+      auto* _II = cast<InvokeInst>(&CB);
+      cb = InvokeInst::Create(
             ScabbardRTL.register_user_callback,
             _II->getNormalDest(), _II->getUnwindDest(),
-            std::array<Value*,5u>{CB.getArgOperand(0u), CB.getArgOperand(1u), 
-                                  CB.getArgOperand(2u), CB.getArgOperand(3u),
-                                  getBestLocIDForUserCallback(CB)},
+            {CB.getArgOperand(0u), CB.getArgOperand(1u), 
+              CB.getArgOperand(2u), CB.getArgOperand(3u),
+              getBestLocIDForUserCallback(CB)},
             Twine("scabbard.instr.usrcallbackdata.0")+CB.getName(),
             &CB
           );
-  } else
-    cb = CallInst::Create(
-            ScabbardRTL.register_user_callback.getFunctionType(),
-            ScabbardRTL.register_user_callback.getCallee(),
-            std::array<Value*,5u>{CB.getArgOperand(0u), CB.getArgOperand(1u), 
-                                  CB.getArgOperand(2u), CB.getArgOperand(3u),
-                                  getBestLocIDForUserCallback(CB)},
+      break;
+    } 
+    case Instruction::Call:
+      cb = CallInst::Create(
+            ScabbardRTL.register_user_callback/* .getFunctionType(),
+            ScabbardRTL.register_user_callback.getCallee() */,
+            {CB.getArgOperand(0u), CB.getArgOperand(1u), 
+              CB.getArgOperand(2u), CB.getArgOperand(3u),
+              getBestLocIDForUserCallback(CB)},
             Twine("scabbard.instr.usrcallbackdata.0")+CB.getName(),
             &CB
           );
-  CB.replaceAllUsesWith(cb);
+      break;
+    case Instruction::CallBr: {
+      auto* _cbr = cast<CallBrInst>(&CB); 
+      cb = CallBrInst::Create(
+            ScabbardRTL.register_user_callback,
+            _cbr->getDefaultDest(),
+            _cbr->getIndirectDests(),
+            {CB.getArgOperand(0u), CB.getArgOperand(1u), 
+              CB.getArgOperand(2u), CB.getArgOperand(3u),
+              getBestLocIDForUserCallback(CB)},
+            Twine("scabbard.instr.usrcallbackdata.0")+CB.getName(),
+            &CB
+          );
+      break;
+    }
+  }
+  // cb->setCallingConv(CB.getCallingConv());
+  // cb->setAttributes(CB.getAttributes());
   setDebugLoc(cb,CB);
+  CB.replaceAllUsesWith(cb);
   CB.eraseFromParent();
   return true;
 }
 
 bool ScabbardHostPassHip::APIInstr_HostFnLaunch(CallBase& CB) {
   CallBase* cb = nullptr;
-  if (auto _II = dyn_cast<InvokeInst>(&CB)) {
-    cb = InvokeInst::Create(
+  switch (CB.getOpcode()) {
+    case Instruction::Invoke: {
+      auto* _II = cast<InvokeInst>(&CB);
+      cb = InvokeInst::Create(
             ScabbardRTL.register_user_hostFn_launch,
             _II->getNormalDest(), _II->getUnwindDest(),
-            std::array<Value*,4u>{CB.getArgOperand(0u),
-                                  CB.getArgOperand(1u), 
-                                  CB.getArgOperand(2u),
-                                  getBestLocIDForUserCallback(CB)},
+            {CB.getArgOperand(0u), CB.getArgOperand(1u), 
+              CB.getArgOperand(2u), getBestLocIDForUserCallback(CB)},
             Twine("scabbard.instr.usrHostFnLaunch.0")+CB.getName(),
             &CB
           );
-  } else
-    cb = CallInst::Create(
-            ScabbardRTL.register_user_hostFn_launch.getFunctionType(),
-            ScabbardRTL.register_user_hostFn_launch.getCallee(),
-            std::array<Value*,4u>{CB.getArgOperand(0u),
-                                  CB.getArgOperand(1u), 
-                                  CB.getArgOperand(2u),
-                                  getBestLocIDForUserCallback(CB)},
+      break;
+    } 
+    case Instruction::Call:
+      cb = CallInst::Create(
+            ScabbardRTL.register_user_hostFn_launch,
+            {CB.getArgOperand(0u), CB.getArgOperand(1u), 
+              CB.getArgOperand(2u), getBestLocIDForUserCallback(CB)},
             Twine("scabbard.instr.usrHostFnLaunch.0")+CB.getName(),
             &CB
           );
+      break;
+    case Instruction::CallBr: {
+      auto* _cbr = cast<CallBrInst>(&CB); 
+      cb = CallBrInst::Create(
+            ScabbardRTL.register_user_hostFn_launch,
+            _cbr->getDefaultDest(),
+            _cbr->getIndirectDests(),
+            {CB.getArgOperand(0u), CB.getArgOperand(1u), 
+              CB.getArgOperand(2u), getBestLocIDForUserCallback(CB)},
+            Twine("scabbard.instr.usrHostFnLaunch.0")+CB.getName(),
+            &CB
+          );
+      break;
+    }
+  }
+  // cb->setCallingConv(CB.getCallingConv());
+  // cb->setAttributes(CB.getAttributes());
   CB.replaceAllUsesWith(cb);
   setDebugLoc(cb,CB);
+  CB.replaceAllUsesWith(cb);
   CB.eraseFromParent();
   return true;
 }
