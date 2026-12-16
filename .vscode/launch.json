@@ -214,7 +214,36 @@
             "program": "${workspaceFolder}/test/instr/nbody/build/nbody",
             // "args": ["--gtest_filter=SM_Stress.reduction_block_partials_clean"],
             "stopAtEntry": false, //true,
-            "cwd": "${fileDirname}",
+            "cwd": "${workspaceFolder}/test/instr/nbody/build",
+            "miDebuggerPath": "/opt/rocm-6.4.2/bin/rocgdb",
+            "environment": [
+                {"name":"SCABBARD_PATH","value":"${workspaceFolder}/build/scababrd"},
+                {"name":"SCABBARD_DEVICE_BUFFER_SIZE","value":"131072"},
+                {"name":"ROCM_PATH","value":"/opt/rocm-6.4.2"}
+            ],
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "setupCommands": [
+                {
+                    "description": "Enable pretty-printing for gdb",
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                },
+                {
+                    "description": "Set Disassembly Flavor to Intel",
+                    "text": "-gdb-set disassembly-flavor intel",
+                    "ignoreFailures": true
+                }
+            ]
+        },
+        {
+            "name": "(gdb) Launch graph test",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/test/instr/graph/build/graph",
+            "args": ["1"],
+            "stopAtEntry": false, //true,
+            "cwd": "${workspaceFolder}/test/instr/graph/build",
             "miDebuggerPath": "/opt/rocm-6.4.2/bin/rocgdb",
             "environment": [
                 {"name":"SCABBARD_PATH","value":"${workspaceFolder}/build/scababrd"},

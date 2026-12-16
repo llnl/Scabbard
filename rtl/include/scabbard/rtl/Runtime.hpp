@@ -76,8 +76,9 @@ namespace scabbard {
       std::mutex mx_device;
 
       /// @brief the host buffer
-      std::queue<Pool<const TraceData>::Ptr> hostQ;
-
+      std::queue<TraceData> hostQ;
+      // std::queue<Pool<const TraceData>::Ptr> hostQ;
+      
       /// @brief the mutex protecting the host side volatiles
       std::mutex mx_host;
 
@@ -88,10 +89,18 @@ namespace scabbard {
       std::atomic<bool> run_worker = false;
 
       /// @brief delay between processes of the various buffers
-      std::chrono::high_resolution_clock::duration delay = std::chrono::milliseconds(2);
+      std::chrono::high_resolution_clock::duration delay = std::chrono::milliseconds(2u);
 
       /// @brief where we store an manage metadata about where data comes from
       // MetadataStore metadata;
+
+      /// @brief if true, the runtime will report on the number of data points read from the device every time,
+      ///        not just when there is a loss of data points. 
+      /// @note This is useful for debugging and understanding the behavior of the runtime.
+      bool DoVerboseUpdates = false;
+
+      /// @brief the options for the report writer
+      ReportOptions report_options;
       
       
     public:
@@ -147,7 +156,8 @@ namespace scabbard {
        *                            chunks.
        */
       __host__
-      void initialize(std::size_t max_cached_chunks);
+      void initialize(std::size_t max_cached_chunks, bool verbose_reporting=false, 
+                      const ReportOptions& report_options_ = ReportOptions());
 
       /**
        * @brief Produce a report to the global `SCAB_SOUT` with the results produced by the 

@@ -68,6 +68,9 @@ namespace scabbard {
       stop();
       run_worker = true;
       worker_thread = new std::thread([&,this]() -> void {
+#                                       ifdef POOL_DEBUG
+                                          PF->set_owner_thread();
+#                                       endif
                                         while (this->run_worker) {
                                           std::this_thread::sleep_for(this->delay);
                                           this->async_process();
@@ -84,6 +87,9 @@ namespace scabbard {
         worker_thread->join();
         delete worker_thread;
         worker_thread = nullptr;
+#       ifdef POOL_DEBUG
+          PF->set_owner_thread();
+#       endif
         process_device();
         process_host();
       }
@@ -99,14 +105,17 @@ namespace scabbard {
 
     [[clang::disable_sanitizer_instrumentation, gnu::used, gnu::retain]] 
     __host__
-    void Runtime::initialize(std::size_t max_cached_chunks)
+    void Runtime::initialize(std::size_t max_cached_chunks, bool verbose_reporting, const ReportOptions& report_options_)
     {
       if (SM != nullptr) { // case reinitialization
         SM->reset();
         if (PF) delete PF;
       } else
         SM = new StateMachine();
+      report_options = report_options_;
+      DoVerboseUpdates = verbose_reporting;
       PO.max_cached_chunks = max_cached_chunks;
+      // PO.debug_protect_freed = true; //DEBUG: comment out in non-debug builds to preserve addresses for future use.
       PF = new Pool<const TraceData>::Factory(PO);
     }
 
@@ -125,7 +134,7 @@ namespace scabbard {
       mx_device.lock();
       mx_host.lock();
       SM->run(0u);
-      print_report(SM->get_results());
+      print_report(SM->get_results(), report_options);
       mx_host.unlock();
       mx_device.unlock();
     }
@@ -163,7 +172,7 @@ namespace scabbard {
     void Runtime::append(TraceData&& tData)
     {
       mx_host.lock();
-      hostQ.push(std::move(PF->create(std::move(tData))));
+      hostQ.emplace(std::move(tData));
       mx_host.unlock();
     }
 
@@ -194,9 +203,9 @@ namespace scabbard {
         const size_t SPAN = (TRUE_SPAN < DeviceTracker::BUFFER_SIZE) ? TRUE_SPAN : DeviceTracker::BUFFER_SIZE;
         const size_t MAX = dt->next_read + DeviceTracker::BUFFER_SIZE;
         for (size_t i = dt->next_read; i < MAX && i < NEXT; ++i)
-          SM->append(PF->create(dt->buffer[i%DeviceTracker::BUFFER_SIZE]));
+          SM->append(PF->make(dt->buffer[i%DeviceTracker::BUFFER_SIZE]));
         dt->next_read = NEXT;
-        if (TRUE_SPAN)
+        if (TRUE_SPAN and DoVerboseUpdates)
           SCAB_SERR << "\n[scabbard.rtl:INFO] reading " << SPAN << '/' << TRUE_SPAN << " data points from GPU s:0x" << std::hex << dt->JOB_ID.STREAM << std::dec << " j:" << dt->JOB_ID.JOB << flush();
         if (TRUE_SPAN > SPAN)
           SCAB_SERR << "\n\033[33m[scabbard.rtl:WARN] " << TRUE_SPAN - SPAN << " data points lost from GPU s:0x" << std::hex << dt->JOB_ID.STREAM << std::dec <<" j:" << dt->JOB_ID.JOB << "\033[00m" << flush();
@@ -217,6 +226,10 @@ namespace scabbard {
     {
       mx_device.lock(); // NOTE: might disrupt validity to freeze host and device here.
       mx_host.lock();
+      while (not hostQ.empty()) {
+        SM->append(PF->make(hostQ.front()));
+        hostQ.pop();
+      }
       SM->run(remainder_proportion);
       mx_host.unlock();
       mx_device.unlock();
@@ -226,12 +239,13 @@ namespace scabbard {
     __host__
     void Runtime::process_host()
     {
-      mx_host.lock();
-      while (not hostQ.empty()) {
-        SM->append(hostQ.front());
-        hostQ.pop();
+      if (mx_host.try_lock()) {
+        while (not hostQ.empty()) {
+          SM->append(PF->make(hostQ.front()));
+          hostQ.pop();
+        }
+        mx_host.unlock();
       }
-      mx_host.unlock();
     }
 
 

@@ -16,7 +16,13 @@
 namespace scabbard {
 namespace rtl {
 
-void print_report(const StateMachine::ResultList_t& results);
+
+struct ReportOptions {
+  bool report_uninitialized_reads = false;
+};
+
+void print_report(const StateMachine::ResultList_t& results,
+                  const ReportOptions& options = ReportOptions());
 
 
 } //?namespace rtl

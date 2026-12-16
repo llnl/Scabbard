@@ -196,6 +196,10 @@ def run_instrumented_exe_mode(scabbard_args, args) -> None:
         env.update({'SCABBARD_RTL_STDOUT':scabbard_args.stdout[0]})
     if scabbard_args.stderr is not None and len(scabbard_args.stderr) > 0:
         env.update({'SCABBARD_RTL_STDERR':scabbard_args.stderr[0]})
+    if scabbard_args.report_uninitialized_reads is not None and len(scabbard_args.report_uninitialized_reads) > 0:
+        env.update({'SCABBARD_REPORT_UNINITIALIZED_READS':"true"})
+    if scabbard_args.verbose_updates is not None and len(scabbard_args.verbose_updates) > 0:
+        env.update({'SCABBARD_RTL_VERBOSE_UPDATES':"true"})
     if len(args) < 1:
         prRed("[scabbard.run:ERR] provide a command to run a trace on (must eventually run an executable instrumented by scabbard)")
         exit(-1)

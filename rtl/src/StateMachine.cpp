@@ -62,13 +62,14 @@ void StateMachine::run(std::uint64_t remainder_quotient)
     {
       // << ======= Driver Events ======= >> 
 
-      case ON_HOST | SYNC_EVENT | ON_DEVICE:
-        SCAB_SERR << "\n[scabbard.rtl.sm:DBG] host function running at: t=" << td->time_stamp << ", tid=0x" <<std::hex << td->threadId.host <<  ", sid=0x"<< td->ptr << std::dec << endl(); //DEBUG
-      case ON_HOST | SYNC_EVENT: 
+      // case ON_HOST | SYNC_EVENT | ON_DEVICE: SCAB_SERR << "\n[scabbard.rtl.sm:DBG] host function running at: t=" << td->time_stamp << ", tid=0x" <<std::hex << td->threadId.host <<  ", sid=0x"<< td->ptr << std::dec << endl(); //DEBUG
+      case ON_HOST | SYNC_EVENT:
+        // SCAB_SERR << "\n[scabbard.rtl.sm:DBG] sync at: t=" << td->time_stamp << ", tid=0x" <<std::hex << td->threadId.host <<  ", sid=0x"<< td->ptr << std::dec << "scr: " << *td->metadata << endl(); //DEBUG
         sync_to_zone<Zone_t::HOST_CONTROL>(td);
         break;
-
-      case ON_HOST | LAUNCH_EVENT:
+        
+        case ON_HOST | LAUNCH_EVENT:
+          // SCAB_SERR << "\n[scabbard.rtl.sm:DBG] launch at: t=" << td->time_stamp << ", tid=0x" <<std::hex << td->threadId.host <<  ", sid=0x"<< td->ptr << std::dec << "scr: " << *td->metadata << endl(); //DEBUG
           sync_to_zone<Zone_t::DEVICE_CONTROL>(td);
         break;
 
@@ -460,6 +461,8 @@ StateMachine::Result::Status StateMachine::check_race_DR(const StateMachine::WDa
 
   if (zone.state != Zone_t::DEVICE_CONTROL)
     return add_result(results,{Result::INTERNAL_ERROR,DR,HE,"[scabbard.rtl.sm.checkDR:ERR] a Device kernel did not get ownership of its zone"});
+
+    // 438142... 
   
   if (zone.trans_time > HE->time_stamp)
     return Result::GOOD;
@@ -487,7 +490,8 @@ StateMachine::Result::Status StateMachine::check_race_DW(const StateMachine::WDa
 {
   Zone_t zone = get_zone(HE, DW);
 
-  if (zone.state == Zone_t::HOST_CONTROL)
+  // if (zone.state == Zone_t::HOST_CONTROL)
+  if (zone.state != Zone_t::DEVICE_CONTROL)
     return add_result(results,{Result::INTERNAL_ERROR,DW,HE,"[scabbard.rtl.sm.checkDW:ERR] a Device kernel did not get ownership of its zone"});
   
   if (zone.trans_time > HE->time_stamp)

@@ -181,6 +181,20 @@ RunArgParser.add_argument('--stderr','-e',
         help= "File to write scabbard error messages (default: stderr). "
               "Scabbard RTL writes status updates and error messages to this pipe."
     )
+RunArgParser.add_argument('--report-uninitialized-reads','-u',
+        nargs=0,
+        default=None,
+        required=False,
+        help= "Report reads from uninitialized memory. "
+              "(NOTE: This is a new feature and may not be fully supported yet.  Use at your own risk.)"
+    )
+RunArgParser.add_argument('--verbose','-v',
+        nargs=0,
+        default=None,
+        required=False,
+        help= "Enable verbose reporting of the number of data points read from the device every time, "
+              "not just when there is a loss of data points."
+    )
 
 def parseScabbardArgs(argv:List[str]) -> tuple:
     return ScabbardArgParser.parse_known_args(argv)

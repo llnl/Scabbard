@@ -91,7 +91,7 @@ namespace scabbard {
      *        That will be passed into the kernel and through all user defined kernel functions.
      */
     __host__
-    DT_ptrc_t job(hipStream_t STREAM)
+    DT_ptrc_t job(hipStream_t STREAM, const SrcId_t*const SRC_ID)
       asm (SCABBARD_CALLBACK_REGISTER_JOB_NAME);
 
     /**
@@ -100,7 +100,7 @@ namespace scabbard {
      *        That will be passed into the kernel and through all user defined kernel functions.
      */
     __host__
-    DT_ptrc_t job_stub(hipStream_t STREAM, DT_ptr_t*const dt)
+    DT_ptrc_t job_stub(hipStream_t STREAM, DT_ptr_t*const dt, const SrcId_t*const SRC_ID)
       asm (SCABBARD_CALLBACK_REGISTER_JOB_IN_STUB_NAME);
     
     

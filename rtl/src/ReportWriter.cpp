@@ -30,7 +30,7 @@ inline ostream& operator << (ostream& out, const StateMachine::Result::Status& s
 void printResult(const StateMachine::Result& res);
 
 
-void print_report(const StateMachine::ResultList_t& results) {
+void print_report(const StateMachine::ResultList_t& results, const ReportOptions& options) {
   SCAB_SOUT.setLogType("REPORT").setLabel("scab.rtl");
   SCAB_SOUT << nl() << "DEFAULT STREAM BEHAVIOR: " << ((DEFAULT_STREAM_BEHAVIOR() == 1u) 
                                             ? "legacy (default)"
@@ -43,14 +43,15 @@ void print_report(const StateMachine::ResultList_t& results) {
   for (auto res : results) { 
     switch (res.first.status)
     {
+      case StateMachine::Result::Status::READ_UNINIT_D:
+      case StateMachine::Result::Status::READ_UNINIT_H:
+        if (not options.report_uninitialized_reads) continue;
       case StateMachine::Result::Status::RACE_DR_HW:
       case StateMachine::Result::Status::RACE_HR_DW:
       case StateMachine::Result::Status::POS_RACE_DR_HW:
       case StateMachine::Result::Status::POS_RACE_HR_DW:
       case StateMachine::Result::Status::UNPROTECTED_HR:
       case StateMachine::Result::Status::UNPROTECTED_HW:
-      case StateMachine::Result::Status::READ_UNINIT_D:
-      case StateMachine::Result::Status::READ_UNINIT_H:
         SCAB_SOUT << nl()
                   << "- {" << indent(4u) << nl()
                   << "RESULT: " << res.first.status << nl()
@@ -75,12 +76,23 @@ void print_report(const StateMachine::ResultList_t& results) {
       case StateMachine::Result::Status::INTERNAL_ERROR:
         SCAB_SOUT.setLogType("ERROR");
         SCAB_SOUT << nl() << "- {" << indent(4u)
+                  << nl() << "RESULT: " << res.first.status
                   << nl() << "ERROR MSG: \"" << res.first.msg << '"'
                   << nl() << "OCCURRENCE COUNT: " << res.second;
-        if (res.first.first_td)
-          SCAB_SOUT << nl()
-                    << "FROM: " << *res.first.first_td->metadata << nl()
-                    << "TIME: " << res.first.first_td->time_stamp;
+        if (res.first.first_td) {
+          SCAB_SOUT << nl();
+          if (not res.first.second_td) 
+            SCAB_SOUT << "EVENT: " << indent(4u) << res.first.first_td << dedent(6u) << nl();
+          else if (res.first.first_td->time_stamp < res.first.second_td->time_stamp)
+            SCAB_SOUT << "EVENT 1: " << indent(4u) << res.first.first_td  << dedent(4u) << nl()
+                      << "EVENT 2: " << indent(4u) << res.first.second_td << dedent(6u) << nl();
+          else
+            SCAB_SOUT << "EVENT 1: " << indent(4u) << res.first.second_td << dedent(4u) << nl()
+                      << "EVENT 2: " << indent(4u) << res.first.first_td  << dedent(6u) << nl();
+        }
+          // SCAB_SOUT << nl()
+          //           << "EVENT 1: " << *res.first.first_td->metadata << nl()
+          //           << "TIME: " << res.first.first_td->time_stamp;
         SCAB_SOUT << dedent(2u) << nl() << '}' << dedent(2u);
         SCAB_SOUT.setLogType("REPORT");
         //exit(EXIT_FAILURE);

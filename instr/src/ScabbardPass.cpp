@@ -87,15 +87,34 @@ class IRHelper;
 // << ========================================================================================== >>
 
 struct DenseMapMetadataKeyInfo : public DenseMapInfo<Instruction*> {
+  static inline const DILocation* getRealLoc(const DILocation* Loc) {
+    if (!Loc)
+      return Loc;
+    auto File = Loc->getFile();
+    if (!File)
+      return Loc;
+    auto Path = (File->getDirectory() + "/" + File->getFilename()).str();
+    if (Path.empty())
+      return Loc;
+    if (not (Path.find("/opt/rocm")             != std::string::npos
+              || Path.find("/usr/include/c++")  != std::string::npos
+              || Path.find("/usr/lib")          != std::string::npos))
+      return Loc;
+    auto nLoc = getRealLoc(Loc->getInlinedAt());
+    if (!nLoc)
+      return Loc;
+    return nLoc;
+  }
   static unsigned getHashValue(const Instruction *PtrVal) {
-    return (unsigned((uintptr_t)PtrVal->getDebugLoc().get()) >> 4) ^
-           (unsigned((uintptr_t)PtrVal->getDebugLoc().get()) >> 9);
+    auto Loc = getRealLoc(PtrVal->getDebugLoc().get());
+    return (unsigned((uintptr_t)Loc) >> 4) ^
+           (unsigned((uintptr_t)Loc) >> 9);
   }
   static bool isEqual(const Instruction* LHS, const Instruction* RHS) {
     if (LHS == RHS)
       return true;
-    const llvm::DILocation *LLoc = LHS->getDebugLoc().get();
-    const llvm::DILocation *RLoc = RHS->getDebugLoc().get();
+    const llvm::DILocation *LLoc = getRealLoc(LHS->getDebugLoc().get());
+    const llvm::DILocation *RLoc = getRealLoc(RHS->getDebugLoc().get());
     // No debug info, or "compiler-generated" (line 0): can't say anything.
     if (!LLoc || !RLoc || LLoc->getLine() == 0 || RLoc->getLine() == 0)
       return false;
@@ -228,6 +247,14 @@ private:
   ///        (usually stored in the as Subprogram linkage name)
   /// @return \c size_t - offset into the combined string to the start of the function name.
   inline size_t getCalledFn(const StringRef& FnName);
+
+  /// @brief Look up the real source location of an instruction, skipping over any compiler-generated locations
+  ///        and internals of rocm, language libraries, and non-instrumented libraries.
+  /// @param I the instruction to look up the real source location for
+  /// @return the real source location of the instruction, or nullptr if it cannot be determined
+  inline const DILocation* getRealLoc(const Instruction* I) const {
+    return DenseMapMetadataKeyInfo::getRealLoc(I->getDebugLoc().get());
+  }
 };
 
 
@@ -1672,8 +1699,8 @@ bool ScabbardHostPassHip::runImpl(Module& M, ModuleAnalysisManager& MAM) {
       DTSB.CreateStore(DT_EAC.getArg(NS), BufSlot);
 
       IRBuilder<> LB(Launch);
-      auto* regCI = LB.CreateCall(ScabbardRTL.register_job_stub,{Launch->getArgOperand(7u),BufSlot});
       auto [locID, isNew] = ScabbardRTL.Metadata.insert(Launch);
+      auto* regCI = LB.CreateCall(ScabbardRTL.register_job_stub,{Launch->getArgOperand(7u),BufSlot,locID});
       auto* cbCI = CallInst::Create(ScabbardRTL.register_job_callback,{regCI,Launch->getArgOperand(7u),locID});
       LoopInfo& LI = FAM.getResult<LoopAnalysis>(*NS);
       DominatorTree& DT = FAM.getResult<DominatorTreeAnalysis>(*NS);
@@ -1776,7 +1803,7 @@ void IScabbardHostPass::registerRTL(Module& M) {
       ScabbardRTL.register_job_name,
       FunctionType::get(
           DTTy,//PtrTy,
-          std::array<Type*,1ull>{PtrTy},
+          std::array<Type*,2ull>{PtrTy,PtrTy},
           false
         )
     );
@@ -1784,7 +1811,7 @@ void IScabbardHostPass::registerRTL(Module& M) {
       ScabbardRTL.register_job_stub_name,
       FunctionType::get(
           DTTy,//PtrTy,
-          std::array<Type*,2ull>{PtrTy,PtrTy},
+          std::array<Type*,3ull>{PtrTy,PtrTy,PtrTy},
           false
         )
     );
@@ -2700,14 +2727,14 @@ bool ScabbardHostPassHip::APIInstr_LaunchKernel(CallBase& LCB, FunctionAnalysisM
   AllocaInst* dtAlloc = create_or_expand_param_args_alloc(LCB, LCB.getArgOperand(5u)->stripPointerCasts(), 5u);
   if (not dtAlloc) return false;
   // instrument in `scabbard.trace.register_job` before this function and instrument in `scabbard.trace.register_job_callback` after this function call
+  auto [locID, is_inserted] = ScabbardRTL.Metadata.insert(&LCB);
   auto regFn = CallInst::Create(
       ScabbardRTL.register_job.getFunctionType(),
       ScabbardRTL.register_job.getCallee(),
-      std::array<Value*,1ull>{LCB.getArgOperand(7ull)},
+      std::array<Value*,2ull>{LCB.getArgOperand(7ull),locID},
       "",&LCB
     );
   setDebugLoc(regFn,LCB); //might cause issues if in a device stub
-  auto [locID, is_inserted] = ScabbardRTL.Metadata.insert(&LCB);
   if (not is_inserted && locID == 0ull)
     errs() << "\n[scabbard.instr.host.metadata.amdhip:WARN] Failed to insert instruction into the metadata system!"
               "\n[scabbard.instr.host.metadata.amdhip:WARN]   -> make sure debug info is turned on (`-g`)\n";
@@ -3387,7 +3414,7 @@ void MetadataHandler::finalize(Module& M) {
                                         arr, "scabbard.metadata.strings.tmp", nullptr, GlobalValue::NotThreadLocal, 
                                         MetadataVar->getAddressSpace());
   for (const auto& [I, ID] : Instructions) {
-    const DebugLoc& dLoc = I->getDebugLoc();
+    const auto dLoc = getRealLoc(I);
     const DILocalScope* dScope = (dLoc) ? dLoc->getScope() : nullptr;
     if (dScope) {
       const DISubprogram* dSubPro = dScope->getSubprogram();
@@ -3395,26 +3422,26 @@ void MetadataHandler::finalize(Module& M) {
         const DIFile* dFile = dScope->getFile();
         if (dFile) {
           Contents[ID] = ConstantStruct::get(
-                          EntryTy, {getLazyID(dFile, dLoc.get(), M),
+                          EntryTy, {getLazyID(dFile, dLoc, M),
                                     getGEP(stringsVar, getSourceFile(dFile)), 
                                     getGEP(stringsVar, getCalledFn(dSubPro->getName())),
-                                    getSourceLine(dLoc.get(), M.getContext()), getSourceCol(dLoc.get(), M.getContext())});
+                                    getSourceLine(dLoc, M.getContext()), getSourceCol(dLoc, M.getContext())});
         } else
           Contents[ID] = ConstantStruct::get(
-                          EntryTy, {getLazyID(nullptr, dLoc.get(), M),
+                          EntryTy, {getLazyID(nullptr, dLoc, M),
                                     getGEP(stringsVar, registerString(Twine("<UNKNOWN_SRC_FILE>{LLVM_IR_Module=\"")
                                                                       + M.getSourceFileName() + "\"}")), 
                                     getGEP(stringsVar, getCalledFn(dSubPro->getName())),
-                                    getSourceLine(dLoc.get(), M.getContext()), getSourceCol(dLoc.get(), M.getContext())});
+                                    getSourceLine(dLoc, M.getContext()), getSourceCol(dLoc, M.getContext())});
         
       } else
         Contents[ID] = ConstantStruct::get(
-                          EntryTy, {getLazyID(nullptr, dLoc.get(), M),
+                          EntryTy, {getLazyID(nullptr, dLoc, M),
                                     getGEP(stringsVar, registerString(Twine("<UNKNOWN_SRC_FILE>{LLVM_IR_Module=\"")
                                                                       + M.getSourceFileName() + "\"}")), 
                                     getGEP(stringsVar, registerString(Twine("<UNKNOWN_SRC_FN>{LLVM_IR_SCOPE=\"")
                                                                         + dScope->getName() + "\"}")),
-                                    getSourceLine(dLoc.get(), M.getContext()), getSourceCol(dLoc.get(), M.getContext())});
+                                    getSourceLine(dLoc, M.getContext()), getSourceCol(dLoc, M.getContext())});
     } else 
       Contents[ID] = ConstantStruct::get(
                       EntryTy, {getLazyID(nullptr, nullptr, M),

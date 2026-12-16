@@ -135,6 +135,10 @@ namespace scabbard {
           std::exit(EXIT_FAILURE);
         }
       }
+      
+      ReportOptions report_options;
+      report_options.report_uninitialized_reads = (std::getenv("SCABBARD_REPORT_UNINITIALIZED_READS") != nullptr);
+      bool verbose_updates = (std::getenv("SCABBARD_RTL_VERBOSE_UPDATES") != nullptr);
 
       const char* _STDOUT = std::getenv("SCABBARD_RTL_STDOUT");
       std::ofstream* std_out = nullptr;
@@ -185,7 +189,7 @@ namespace scabbard {
         std::exit(EXIT_FAILURE);
       }
 
-      SCAB_RUNTIME.initialize(MEM_CHUNK_SIZE);
+      SCAB_RUNTIME.initialize(MEM_CHUNK_SIZE, verbose_updates, report_options);
 
       if (std_out) SCAB_SOUT.replace(std_out);
       if (std_err) SCAB_SERR.replace(std_err);
@@ -216,23 +220,56 @@ namespace scabbard {
 
     [[clang::disable_sanitizer_instrumentation, gnu::used, gnu::retain, gnu::noinline]] 
     __host__
-    DT_ptrc_t job(hipStream_t STREAM)
+    DT_ptrc_t job(hipStream_t STREAM, const SrcId_t*const SRC_ID)
     {
-      if (STREAM == nullptr)  // I think state machine now handles all concerns of this
-        STREAM = (hipStream_t) DEFAULT_STREAM_BEHAVIOR();
+      DT_ptr_t dt = nullptr;
+      // I think state machine now handles all concerns of this
+      STREAM = ((STREAM == nullptr) ? (hipStream_t) DEFAULT_STREAM_BEHAVIOR() : STREAM);
       if (STREAM == hipStreamLegacy) //TODO: double check this still works later
-        return ((DT_ptrc_t) SCAB_RUNTIME.add_job(nullptr));
-      if (STREAM == hipStreamPerThread)
-        return ((DT_ptrc_t) SCAB_RUNTIME.add_job((hipStream_t)std::hash<std::thread::id>{}(std::this_thread::get_id())));
-      return ((DT_ptrc_t) SCAB_RUNTIME.add_job(STREAM));
+        dt = ((DT_ptr_t) SCAB_RUNTIME.add_job(nullptr));
+      else if (STREAM == hipStreamPerThread)
+        dt = ((DT_ptr_t) SCAB_RUNTIME.add_job((hipStream_t)std::hash<std::thread::id>{}(std::this_thread::get_id())));
+      else
+        dt = ((DT_ptr_t) SCAB_RUNTIME.add_job(STREAM));
+      // struct DataWrapper_t {
+      //   const hipStream_t sid;
+      //   HostThreadId tid;
+      //   const SrcId_t*const SRC_ID;
+      //   DT_ptr_t dt;
+      // };
+      // hipHostFn_t register_launch_fn = [](void* _data) -> void {
+      //   DataWrapper_t* data = (DataWrapper_t*)_data;
+      //   LTime_t launch_time = SCAB_RUNTIME.vClk++;
+      //   SCAB_RUNTIME.append(
+      //       TraceData(
+      //           launch_time,
+      //           (InstrData)(LAUNCH_EVENT | ON_HOST | _OPT_USED),
+      //           data->tid,
+      //           (std::uintptr_t)data->sid,
+      //           (SrcMetadata*)data->SRC_ID,
+      //           data->dt->JOB_ID.JOB
+      //         )
+      //     );
+      //     data->dt->vClk = launch_time+1u;
+      //   delete data;
+      // };
+      // DataWrapper_t* data = new DataWrapper_t{STREAM, std::hash<std::thread::id>{}(std::this_thread::get_id()), 
+      //                                         SRC_ID, dt};
+      // auto hipRes = hipLaunchHostFunc(STREAM, register_launch_fn, data);
+      // if (hipRes != hipSuccess) {
+      //   SCAB_SERR << "\n[scabbard.rtl:ERROR] failed to register callback on "
+      //                "{stream: "<< jobId_t::hash_stream_ptr(STREAM) << ", "
+      //                 "job: " << dt->JOB_ID.JOB  << "}\n" << endl();
+      // }
+      return dt;
     }
 
     [[clang::disable_sanitizer_instrumentation, gnu::used, gnu::retain, gnu::noinline]] 
     __host__
-    DT_ptrc_t job_stub(hipStream_t STREAM, DT_ptr_t*const dt)
+    DT_ptrc_t job_stub(hipStream_t STREAM, DT_ptr_t*const dt, const SrcId_t*const SRC_ID)
     {
-      if (*dt == 0u)
-        return *dt = job(STREAM);
+      if (not *dt)
+        return *dt = job(STREAM, SRC_ID);
       return *dt;
     }
 
@@ -265,8 +302,6 @@ namespace scabbard {
     __host__
     void job_callback(DT_ptrc_t dt, hipStream_t stream, const SrcId_t*const SRC_ID)
     {
-      // device::DeviceTracker* dt = (device::DeviceTracker*) dt_;
-      // auto hipRes = hipStreamAddCallback(stream, scabbard_stream_callback, dt, 0u);
       auto hipRes = hipLaunchHostFunc(stream, scabbard_stream_callbackFn, dt);
       if (hipRes != hipSuccess) {
         SCAB_SERR << "\n[scabbard.rtl:ERROR] failed to register callback on "
@@ -324,7 +359,7 @@ namespace scabbard {
       };
       hipHostFn_t wrapper = [](void* data) -> void {
         DataWrapper_t* dataWrapper = (DataWrapper_t*)data;
-        host::trace_append((InstrData)(InstrData::ON_HOST | InstrData::SYNC_EVENT /*DEBUG*/|InstrData::ON_DEVICE),
+        host::trace_append((InstrData)(InstrData::ON_HOST | InstrData::SYNC_EVENT),
                                 dataWrapper->stream,
                                 dataWrapper->SRC_ID);
         dataWrapper->usrCallbackFn(dataWrapper->usrData);
