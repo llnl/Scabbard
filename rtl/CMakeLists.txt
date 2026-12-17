@@ -60,7 +60,7 @@ target_compile_options(rtl PRIVATE
         -Wno-switch -Wno-undefined-inline
         -fgpu-rdc -flto -foffload-lto=full 
         -fpass-plugin=${SCABBARD_PATH}/libsafety_pass.so #use safety pass to mark all fn's as not to be instrumented.
-        # -DPOOL_DEBUG
+        # -DPOOL_DEBUG  # use to check that the mem pool in the rtl is only used on a single thread.
       )
 target_link_options(rtl PRIVATE 
         -fgpu-rdc -flto -foffload-lto=full
