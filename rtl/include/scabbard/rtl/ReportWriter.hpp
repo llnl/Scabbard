@@ -19,6 +19,8 @@ namespace rtl {
 
 struct ReportOptions {
   bool report_uninitialized_reads = false;
+  bool report_atomic_conflicts = false;
+  bool report_verbose = false;
 };
 
 void print_report(const StateMachine::ResultList_t& results,

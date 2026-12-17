@@ -47,9 +47,9 @@ namespace rtl {
 struct PoolOptions {
   // Freed chunks kept for reuse instead of being munmap'd. This is your "K" and
   // the memory floor: roughly K * ChunkBytes stays resident between bursts.
-  std::size_t max_cached_chunks = 64;
+  std::size_t max_cached_chunks = 64u;
   // When the cache is empty, map this many chunks with one mmap call.
-  std::size_t refill_batch = 4;
+  std::size_t refill_batch = 4u;
   // Ask for transparent huge pages on new mappings (best effort).
   bool use_huge_pages = true;
   // false => skip munmap in ~Allocator and let the OS reclaim at process exit.
@@ -60,19 +60,19 @@ struct PoolOptions {
 };
 
 struct PoolStats {
-  std::size_t chunks_in_use = 0;   // chunks that currently hold live slots (or are being filled)
-  std::size_t chunks_cached = 0;   // free chunks waiting for reuse
-  std::uint64_t mmap_calls = 0;    // net new mappings requested from the OS
-  std::uint64_t munmap_calls = 0;  // chunks (or slivers) returned to the OS
-  std::uint64_t chunks_mapped = 0; // total chunks ever obtained from the OS
-  std::uint64_t chunk_reuses = 0;  // chunks served from the recycle cache
+  std::size_t chunks_in_use = 0u;   // chunks that currently hold live slots (or are being filled)
+  std::size_t chunks_cached = 0u;   // free chunks waiting for reuse
+  std::uint64_t mmap_calls = 0u;    // net new mappings requested from the OS
+  std::uint64_t munmap_calls = 0u;  // chunks (or slivers) returned to the OS
+  std::uint64_t chunks_mapped = 0u; // total chunks ever obtained from the OS
+  std::uint64_t chunk_reuses = 0u;  // chunks served from the recycle cache
 };
 
-template <class T, std::size_t ChunkBytes = (std::size_t(1) << 21)>
+template <class T, std::size_t ChunkBytes = (std::size_t(1u) << 21u)>
 struct Pool {
   static_assert(std::is_trivially_destructible_v<T>,
                 "Pool<T>: T must be trivially destructible (slots are never destroyed)");
-  static_assert((ChunkBytes & (ChunkBytes - 1)) == 0 && ChunkBytes >= 4096,
+  static_assert((ChunkBytes & (ChunkBytes - 1u)) == 0u && ChunkBytes >= 4096u,
                 "Pool<T>: ChunkBytes must be a power of two >= 4096");
 
   class Ptr;

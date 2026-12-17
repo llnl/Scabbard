@@ -212,7 +212,7 @@
             "type": "cppdbg",
             "request": "launch",
             "program": "${workspaceFolder}/test/instr/nbody/build/nbody",
-            // "args": ["--gtest_filter=SM_Stress.reduction_block_partials_clean"],
+            "args": [],
             "stopAtEntry": false, //true,
             "cwd": "${workspaceFolder}/test/instr/nbody/build",
             "miDebuggerPath": "/opt/rocm-6.4.2/bin/rocgdb",

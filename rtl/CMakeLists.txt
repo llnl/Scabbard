@@ -31,6 +31,7 @@ add_library(rtl STATIC
     src/Runtime.cpp
     src/StateMachine.cpp
     src/ReportWriter.cpp
+    src/Config.cpp
   )
 add_dependencies(rtl safety_pass)
 set_property(TARGET rtl PROPERTY LANGUAGE CXX)

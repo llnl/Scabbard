@@ -15,18 +15,14 @@
 #include <scabbard/rtl/Runtime.hpp>
 #include <scabbard/rtl/StateMachine.hpp>
 #include <scabbard/rtl/ReportWriter.hpp>
+#include <scabbard/rtl/Config.hpp>
 #include <scabbard/Metadata.hpp>
 
 #include <hip/hip_ext.h>
 #include <hip/hip_runtime_api.h>
 
 #include <cstdlib>
-#include <chrono>
-#include <unistd.h>
-#include <iostream>
-#include <fstream>
 #include <string>
-#include <filesystem>
 
 
 
@@ -57,145 +53,18 @@ namespace scabbard {
     __host__
     void scabbard_init()
     {
-      const char* _EXE_NAME = std::getenv("SCABBARD_INSTRUMENTED_EXE_NAME");
-      const std::string EXE_NAME = ((_EXE_NAME)
-                                    ? std::string(_EXE_NAME)
-                                    : "unknown_exe");
-      const char* _DEVICE_BUFFER_SIZE = std::getenv("SCABBARD_DEVICE_BUFFER_SIZE");
-      if (_DEVICE_BUFFER_SIZE) {
-        try {
-          device::DeviceTracker::BUFFER_SIZE = std::stoull(_DEVICE_BUFFER_SIZE);
-        } catch (std::invalid_argument& ia) {
-          SCAB_SERR << "\n[scabbard.rtl.init:ERROR] `$SCABBARD_DEVICE_BUFFER_SIZE` was not a positive integer!"
-                       "\n[scabbard.rtl.init:ERROR]     $SCABBARD_DEVICE_BUFFER_SIZE: \""<< _DEVICE_BUFFER_SIZE << '"'
-                    << endl();
-          std::exit(EXIT_FAILURE);
-        } catch (std::out_of_range& oor) {
-          SCAB_SERR << "\n[scabbard.rtl.init:ERROR] `$SCABBARD_DEVICE_BUFFER_SIZE` was too large (or small)!"
-                       "\n[scabbard.rtl.init:ERROR]     $SCABBARD_DEVICE_BUFFER_SIZE: \""<< _DEVICE_BUFFER_SIZE << '"'
-                    << endl();
-          std::exit(EXIT_FAILURE);
-        } catch (std::exception& ex) {
-          SCAB_SERR << "\n[scabbard.rtl.init:ERROR] Exception while parsing the value of `$SCABBARD_DEVICE_BUFFER_SIZE`!"
-                       "\n[scabbard.rtl.init:ERROR]   $SCABBARD_DEVICE_BUFFER_SIZE: \""<< _DEVICE_BUFFER_SIZE << "\""
-                       "\n[scabbard.rtl.init:ERROR]   Error Message: \"" << ex.what() << '\"' << endl();
-          std::exit(EXIT_FAILURE);
-        } catch (...) {
-          SCAB_SERR << "\n[scabbard.rtl.init:ERROR] Unknown Error parsing the value of `$SCABBARD_DEVICE_BUFFER_SIZE`!"
-                       "\n[scabbard.rtl.init:ERROR]     $SCABBARD_DEVICE_BUFFER_SIZE: \""<< _DEVICE_BUFFER_SIZE << '"'
-                    << endl();
-          std::exit(EXIT_FAILURE);
-        }
-        if (device::DeviceTracker::BUFFER_SIZE < 4096ull 
-            || device::DeviceTracker::BUFFER_SIZE > 4294967296ull) {
-          SCAB_SERR << "\n[scabbard.rtl.init:ERROR] `$SCABBARD_DEVICE_BUFFER_SIZE` value not in range (min:4096,max:4294967296)"
-                       "\n[scabbard.rtl.init:ERROR]     $SCABBARD_DEVICE_BUFFER_SIZE: \""<< _DEVICE_BUFFER_SIZE << "\""
-                       "\n[scabbard.rtl.init:ERROR]                     Evaluated To:  "
-                    << device::DeviceTracker::BUFFER_SIZE << endl();
-          std::exit(EXIT_FAILURE);
-        }
-        if (device::DeviceTracker::BUFFER_SIZE % 64u != 0) {
-          SCAB_SERR << "\n[scabbard.rtl.init:ERROR] `$SCABBARD_DEVICE_BUFFER_SIZE` value not divisible by 64"
-                       "\n[scabbard.rtl.init:ERROR]     $SCABBARD_DEVICE_BUFFER_SIZE: \""<< _DEVICE_BUFFER_SIZE << "\""
-                       "\n[scabbard.rtl.init:ERROR]                     Evaluated To:  "
-                    << device::DeviceTracker::BUFFER_SIZE << endl();
-          std::exit(EXIT_FAILURE);
-        }
-      }
-      const char* _MEM_CHUNK_SIZE = std::getenv("SCABBARD_RTL_MEM_CHUNK_LEN");
-      std::size_t MEM_CHUNK_SIZE = 64ull;
-      if (_MEM_CHUNK_SIZE) {
-        try {
-          MEM_CHUNK_SIZE = std::stoull(_MEM_CHUNK_SIZE);
-        } catch (std::invalid_argument& ia) {
-          SCAB_SERR << "\n[scabbard.rtl.init:ERROR] `$SCABBARD_RTL_MEM_CHUNK_LEN` was not a positive integer!"
-                       "\n[scabbard.rtl.init:ERROR]     $SCABBARD_RTL_MEM_CHUNK_LEN: \""<< _MEM_CHUNK_SIZE << '"'
-                    << endl();
-          std::exit(EXIT_FAILURE);
-        } catch (std::out_of_range& oor) {
-          SCAB_SERR << "\n[scabbard.rtl.init:ERROR] `$SCABBARD_RTL_MEM_CHUNK_LEN` was too large (or small)!"
-                       "\n[scabbard.rtl.init:ERROR]     $SCABBARD_RTL_MEM_CHUNK_LEN: \""<< _MEM_CHUNK_SIZE << '"'
-                    << endl();
-          std::exit(EXIT_FAILURE);
-        } catch (std::exception& ex) {
-          SCAB_SERR << "\n[scabbard.rtl.init:ERROR] Exception occurred while parsing the value of `$SCABBARD_RTL_MEM_CHUNK_LEN`!"
-                       "\n[scabbard.rtl.init:ERROR]   $SCABBARD_RTL_MEM_CHUNK_LEN: \""<< _MEM_CHUNK_SIZE << "\""
-                       "\n[scabbard.rtl.init:ERROR]   Error Message: \"" << ex.what() << '\"' << endl();
-          std::exit(EXIT_FAILURE);
-        } catch (...) {
-          SCAB_SERR << "\n[scabbard.rtl.init:ERROR] Unknown Error parsing the value of `$SCABBARD_RTL_MEM_CHUNK_LEN`!"
-                       "\n[scabbard.rtl.init:ERROR]     $SCABBARD_RTL_MEM_CHUNK_LEN: \""<< _MEM_CHUNK_SIZE << '"'
-                    << endl();
-          std::exit(EXIT_FAILURE);
-        }
-        if (MEM_CHUNK_SIZE < 8ull || MEM_CHUNK_SIZE > 4096ull<<1ull) {
-          SCAB_SERR << "\n[scabbard.rtl.init:ERROR] `$SCABBARD_RTL_MEM_CHUNK_LEN` value not in range (min: 8, max: 4096)"
-                       "\n[scabbard.rtl.init:ERROR]     $SCABBARD_RTL_MEM_CHUNK_LEN: \""<< _MEM_CHUNK_SIZE << "\""
-                       "\n[scabbard.rtl.init:ERROR]                    Evaluated To:  "<< MEM_CHUNK_SIZE << endl();
-          std::exit(EXIT_FAILURE);
-        }
-      }
-      
-      ReportOptions report_options;
-      report_options.report_uninitialized_reads = (std::getenv("SCABBARD_REPORT_UNINITIALIZED_READS") != nullptr);
-      bool verbose_updates = (std::getenv("SCABBARD_RTL_VERBOSE_UPDATES") != nullptr);
+      std::optional<ConfigOptions> CO = generateConfigFromEnv();
 
-      const char* _STDOUT = std::getenv("SCABBARD_RTL_STDOUT");
-      std::ofstream* std_out = nullptr;
-      if (_STDOUT) {
-        try {
-          std_out = new std::ofstream(_STDOUT);
-        } catch (std::exception ex) {
-          SCAB_SERR << "\n[scabbard.rtl.init:ERROR] Error opening file for `$SCABBARD_RTL_STDOUT`!"
-                       "\n[scabbard.rtl.init:ERROR]   $SCABBARD_RTL_STDOUT: \""<< _STDOUT << "\""
-                       "\n[scabbard.rtl.init:ERROR]   Error Message: \"" << ex.what() << '\"' << endl();
-          if (std_out) { delete std_out; std_out = nullptr; }
-          std::exit(EXIT_FAILURE);
-        } catch (...) {
-          SCAB_SERR << "\n[scabbard.rtl.init:ERROR] UNKOWN Error opening file for `$SCABBARD_RTL_STDOUT`!"
-                       "\n[scabbard.rtl.init:ERROR]   $SCABBARD_RTL_STDOUT: \""<< _STDOUT << "\""
-                    << endl();
-          if (std_out) { delete std_out; std_out = nullptr; }
-          std::exit(EXIT_FAILURE);
-        }
-      }
-      const char* _STDERR = std::getenv("SCABBARD_RTL_STDERR");
-      std::ofstream* std_err = nullptr;
-      if (_STDERR) {
-        try {
-          std_err = new std::ofstream(_STDERR);
-        } catch (std::exception ex) {
-          SCAB_SERR << "\n[scabbard.rtl.init:ERROR] Error opening file for `$SCABBARD_RTL_STDERR`!"
-                       "\n[scabbard.rtl.init:ERROR]   $SCABBARD_RTL_STDERR: \""<< _STDERR << "\""
-                       "\n[scabbard.rtl.init:ERROR]   Error Message: \"" << ex.what() << '\"' << endl();
-          if (std_err) { delete std_err; std_err = nullptr; }
-          std::exit(EXIT_FAILURE);
-        } catch (...) {
-          SCAB_SERR << "\n[scabbard.rtl.init:ERROR] UNKOWN Error opening file for `$SCABBARD_RTL_STDERR`!"
-                       "\n[scabbard.rtl.init:ERROR]   $SCABBARD_RTL_STDERR: \""<< _STDERR << "\""
-                    << endl();
-          if (std_err) { delete std_err; std_err = nullptr; }
-          std::exit(EXIT_FAILURE);
-        }
-      }
-      // if both SCAB_SOUT and SCAB_SERR are redirected; ensure they don't redirect to the same place.
-      if (std_out && std_err  
-          && std::filesystem::equivalent(std::filesystem::absolute(std::filesystem::path(_STDOUT)),
-                                         std::filesystem::absolute(std::filesystem::path(_STDERR)))) {
-        SCAB_SERR << "\n[scabbard.rtl.init:ERROR] `$SCABBARD_RTL_STDOUT` and `$SCABBARD_RTL_STDERR` can NOT redirect to the same file!"
-                  << endl();
-        if (std_out->is_open()) std_out->close(); delete std_out;
-        if (std_err->is_open()) std_err->close(); delete std_err;
+      if (not configureScabbardOStreamsFromEnv())
         std::exit(EXIT_FAILURE);
-      }
 
-      SCAB_RUNTIME.initialize(MEM_CHUNK_SIZE, verbose_updates, report_options);
+      if (not CO)
+        std::exit(EXIT_FAILURE);
+      
+      SCAB_RUNTIME.initialize(*CO);
 
-      if (std_out) SCAB_SOUT.replace(std_out);
-      if (std_err) SCAB_SERR.replace(std_err);
-
-      SCAB_SOUT << "\n[scabbard.rtl:INFO] Device Buffer size set to: " << device::DeviceTracker::BUFFER_SIZE
-                << "\n[scabbard.rtl:INFO] Memory Pool Max Unused Cache Size: " << MEM_CHUNK_SIZE << endl();
+      SCAB_SOUT << "\n[scabbard.rtl.init:INFO] Device Buffer size set to: " << device::DeviceTracker::BUFFER_SIZE
+                << "\n[scabbard.rtl.init:INFO] Memory Pool Max Unused Cache Size: " << CO->max_cached_chunks << endl();
 
       SCAB_RUNTIME.start();
     }

@@ -326,6 +326,7 @@ public:
   void setDebugLoc(Instruction* i, const Instruction* I) const { setDebugLoc(i,*I); }
   void insertAroundCallBase(CallInst* ci, CallBase& CB, LoopInfo& LI, DominatorTree& DT, 
                             bool InsertBefore=false, bool InsertInFailPaths=false) const;
+  ConstantInt* getTypeSizeAsConstOrNull(Type* Ty);
   static Function* cloneWithTrailingArg(Function &F, Type* T, const Twine& arg_name);
   static CallBase* addTrailingArgToCall(CallBase* CB, FunctionCallee Fn, Value* NewArg);
   static Function* cloneWithExtraArg(Function &F, const ExtraArgConfig& EAC, DebugPatch* DP=nullptr);
@@ -556,7 +557,8 @@ protected:
   virtual bool instrumentLoadInst(LoopInfo& LI, DominatorTree& DT, LoadInst& Load) {
     return instrumentInScabbardFunc(LI, DT, Load, Load.getPointerOperand(), 
                                     InstrData::ON_CPU | InstrData::READ 
-                                    | (Load.isAtomic() ? InstrData::ATOMIC : InstrData::NO));
+                                    | (Load.isAtomic() ? InstrData::ATOMIC : InstrData::NO),
+                                    getTypeSizeAsConstOrNull(Load.getType()));
   }
 
   /// @brief When a store instruction is found in a fn this is called.
@@ -568,7 +570,8 @@ protected:
   virtual bool instrumentStoreInst(LoopInfo& LI, DominatorTree& DT, StoreInst& Store) {
     return instrumentInScabbardFunc(LI, DT, Store, Store.getPointerOperand(),
                                     InstrData::ON_CPU | InstrData::WRITE 
-                                    | (Store.isAtomic() ? InstrData::ATOMIC : InstrData::NO));
+                                    | (Store.isAtomic() ? InstrData::ATOMIC : InstrData::NO),
+                                    getTypeSizeAsConstOrNull(Store.getValueOperand()->getType()));
   }
 
   /// @brief When a atomicrmw instruction is found in a fn this is called.
@@ -579,8 +582,9 @@ protected:
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
   virtual bool instrumentAtomicRMWInst(LoopInfo& LI, DominatorTree& DT, AtomicRMWInst& RMW) {
     return instrumentInScabbardFunc(LI, DT, RMW, RMW.getPointerOperand(), 
-                                    InstrData::ON_CPU | InstrData::READ 
-                                    | InstrData::WRITE | InstrData::ATOMIC);
+                                    (InstrData::ON_CPU | InstrData::READ 
+                                    | InstrData::WRITE | InstrData::ATOMIC),
+                                    getTypeSizeAsConstOrNull(RMW.getValOperand()->getType()));
   }
 
   /// @brief When a cmpxchg instruction is found in a fn this is called.
@@ -591,8 +595,9 @@ protected:
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
   virtual bool instrumentCmpXChgInst(LoopInfo& LI, DominatorTree& DT, AtomicCmpXchgInst& CXC) {
     return instrumentInScabbardFunc(LI, DT, CXC, CXC.getPointerOperand(),
-                                    InstrData::ON_CPU | InstrData::WRITE 
-                                    | InstrData::READ | InstrData::ATOMIC);
+                                    (InstrData::ON_CPU | InstrData::WRITE 
+                                    | InstrData::READ | InstrData::ATOMIC),
+                                    getTypeSizeAsConstOrNull(CXC.getNewValOperand()->getType()));
   }
 
   /// @brief When a fence instruction is found in a fn this is called.
@@ -927,11 +932,11 @@ protected:
   /// @param LI The Loop info for the function/module
   /// @param I The instruction being instrumented
   /// @param Ptr The Pointer Operand of above Instruction
-  /// @param ScabbardFn The Specific Scabbard RTL Fn to instrument in
   /// @param InstrContext The metadata about where the memory is located and what actions are being done on it.
+  /// @param ExtraData The value to go in the extra data slot
   /// @return if the instrumentation actually took place.
   inline bool instrumentInScabbardFunc(LoopInfo& LI, DominatorTree& DT, Instruction& I, Value* Ptr, 
-                                       FunctionCallee& ScabbardFn, const InstrData InstrContext);
+                                       const InstrData InstrContext, Value* ExtraData=nullptr);
 
   /// @brief Create scabbard's module Constructor (ctor) function for the target arch.
   ///        (Must be defined in child classes,
@@ -1031,7 +1036,7 @@ protected:
   /// @param P2I the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
   virtual bool instrumentPtrToIntInst(LoopInfo& LI, DominatorTree& DT, PtrToIntInst& P2I) {
-    llvm::errs() << "\n[scabbard.device:WARN] unsupported pointer arithmetic, Scabbard's results may be invalid: "
+    llvm::errs() << "\n[scabbard.instr.device:WARN] unsupported pointer arithmetic, Scabbard's results may be invalid: "
                  << P2I.getDebugLoc() << "\n";
     return false; // DEFAULT: do nothing
   }
@@ -1045,7 +1050,7 @@ protected:
   /// @param I2P the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
   virtual bool instrumentIntToPtrInst(LoopInfo& LI, DominatorTree& DT, IntToPtrInst& I2P) {
-    llvm::errs() << "\n[scabbard.device:WARN] unsupported pointer arithmetic, Scabbard's results may be invalid: "
+    llvm::errs() << "\n[scabbard.instr.device:WARN] unsupported pointer arithmetic, Scabbard's results may be invalid: "
                  << I2P.getDebugLoc() << "\n";
     return false; // DEFAULT: do nothing
   }
@@ -1252,10 +1257,10 @@ protected:
   /// @param Load the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
   bool instrumentLoadInst(LoopInfo& LI, DominatorTree& DT, LoadInst& Load) override {
-    return instrumentInScabbardFunc(LI, DT, Load, Load.getPointerOperand(), 
-                                    ScabbardRTL.trace_append, 
+    return instrumentInScabbardFunc(LI, DT, Load, Load.getPointerOperand(),
                                     InstrData::ON_GPU | InstrData::READ 
-                                    | (Load.isAtomic() ? InstrData::ATOMIC : InstrData::NO));
+                                    | (Load.isAtomic() ? InstrData::ATOMIC : InstrData::NO),
+                                    getTypeSizeAsConstOrNull(Load.getType()));
   }
 
   /// @brief When a store instruction is found in a fn this is called.
@@ -1265,10 +1270,10 @@ protected:
   /// @param Store the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
   bool instrumentStoreInst(LoopInfo& LI, DominatorTree& DT, StoreInst& Store) override {
-    return instrumentInScabbardFunc(LI, DT, Store, Store.getPointerOperand(), 
-                                    ScabbardRTL.trace_append, 
+    return instrumentInScabbardFunc(LI, DT, Store, Store.getPointerOperand(),
                                     InstrData::ON_GPU | InstrData::WRITE 
-                                    | (Store.isAtomic() ? InstrData::ATOMIC : InstrData::NO));
+                                    | (Store.isAtomic() ? InstrData::ATOMIC : InstrData::NO),
+                                    getTypeSizeAsConstOrNull(Store.getValueOperand()->getType()));
   }
 
   /// @brief When a atomicrmw instruction is found in a fn this is called.
@@ -1278,10 +1283,10 @@ protected:
   /// @param RMW the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
   bool instrumentAtomicRMWInst(LoopInfo& LI, DominatorTree& DT, AtomicRMWInst& RMW) override {
-    return instrumentInScabbardFunc(LI, DT, RMW, RMW.getPointerOperand(), 
-                                    ScabbardRTL.trace_append, 
-                                    InstrData::ON_GPU | InstrData::READ 
-                                    | InstrData::WRITE | InstrData::ATOMIC);
+    return instrumentInScabbardFunc(LI, DT, RMW, RMW.getPointerOperand(),
+                                    (InstrData::ON_GPU | InstrData::READ 
+                                    | InstrData::WRITE | InstrData::ATOMIC),
+                                    getTypeSizeAsConstOrNull(RMW.getValOperand()->getType()));
   }
 
   /// @brief When a cmpxchg instruction is found in a fn this is called.
@@ -1291,10 +1296,10 @@ protected:
   /// @param CXC the instruction in question.
   /// @return \c bool - if any changes were made to the instruction, parent fn, or module.
   bool instrumentCmpXChgInst(LoopInfo& LI, DominatorTree& DT, AtomicCmpXchgInst& CXC) override {
-    return instrumentInScabbardFunc(LI, DT, CXC, CXC.getPointerOperand(), 
-                                    ScabbardRTL.trace_append, 
-                                    InstrData::ON_GPU | InstrData::WRITE 
-                                    | InstrData::READ | InstrData::ATOMIC);
+    return instrumentInScabbardFunc(LI, DT, CXC, CXC.getPointerOperand(),
+                                    (InstrData::ON_GPU | InstrData::WRITE 
+                                    | InstrData::READ | InstrData::ATOMIC),
+                                    getTypeSizeAsConstOrNull(CXC.getNewValOperand()->getType()));
   }
 
   /// @brief When a fence instruction is found in a fn this is called.
@@ -1338,6 +1343,17 @@ inline std::string IRHelper::getLocStr(const Value* V) {
     return getLocStr(*I);
   }
   return V->getName().str();
+}
+
+ConstantInt* IRHelper::getTypeSizeAsConstOrNull(Type* Ty) {
+  auto& DL = _M.getDataLayout();
+  if (Ty->isSized()) {
+    std::size_t Size = DL.getTypeStoreSize(Ty);
+    if (Size <= 1u)
+      return nullptr;
+    return ConstantInt::get(u64Ty, Size);
+  }
+  return nullptr;
 }
 
 void IRHelper::setDebugLoc(Instruction* i, const Instruction& I) const {
@@ -3304,7 +3320,8 @@ IScabbardDevicePass::PtrOrigin IScabbardDevicePass::getPtrOrigin(LoopInfo& LI, V
 }
 
 bool IScabbardDevicePass::instrumentInScabbardFunc(LoopInfo& LI, DominatorTree& DT, Instruction& I, Value* Ptr, 
-                                                   FunctionCallee& ScabbardFn, const InstrData InstrContext) {
+                                                  // FunctionCallee& ScabbardFn,
+                                                   const InstrData InstrContext, Value* ExtraData) {
     Value* PtrOp = Ptr;
     PointerType* ptrTy = cast<PointerType>(Ptr->getType());
     std::uint32_t ptrTyAddrSp = ptrTy->getAddressSpace();
@@ -3322,6 +3339,7 @@ bool IScabbardDevicePass::instrumentInScabbardFunc(LoopInfo& LI, DominatorTree& 
     if (not is_inserted && locID == 0ull)
       errs() << "\n[scabbard.instr.device.AMD.I: ERROR] failed to insert instruction into the metadata system!\n";
 
+    FunctionCallee& ScabbardFn = (ExtraData) ? ScabbardRTL.trace_append$ext : ScabbardRTL.trace_append;
     // if Ptr is not in the expected address space (0: global) we will need to cast it's Addrspace first.
     //    This is only a LLVM formality and does not cost any compute at runtime.
     llvm::CastInst* castInst = nullptr;
@@ -3332,17 +3350,32 @@ bool IScabbardDevicePass::instrumentInScabbardFunc(LoopInfo& LI, DominatorTree& 
 
     Function& fn = *I.getFunction();
     Value* kernelDeviceTracker = DT_EAC.getArg(fn);
-    auto ci = CallInst::Create(
-                  ScabbardFn,
-                  std::array<Value*, 4u>{
-                      kernelDeviceTracker,
-                      ConstantInt::get(TraceDataTy, APInt(sizeof(InstrData)*8, InstrContext | PO)),
-                      (castInst ? castInst : Ptr),
-                      locID
-                    },
-                  "scabbard." + I.getName(), 
-                  /* insertBefore= */ &I
-                );
+    CallInst* ci = nullptr;
+    if (ExtraData) {
+      ci = CallInst::Create(
+            ScabbardFn,
+            std::array<Value*, 5u>{
+                kernelDeviceTracker,
+                ConstantInt::get(TraceDataTy, APInt(sizeof(InstrData)*8, InstrContext | PO)),
+                (castInst ? castInst : Ptr),
+                locID, ExtraData
+              },
+            "scabbard." + I.getName(), 
+            /* insertBefore= */ &I
+          );
+    } else {
+      ci = CallInst::Create(
+            ScabbardFn,
+            std::array<Value*, 4u>{
+                kernelDeviceTracker,
+                ConstantInt::get(TraceDataTy, APInt(sizeof(InstrData)*8, InstrContext | PO)),
+                (castInst ? castInst : Ptr),
+                locID
+              },
+            "scabbard." + I.getName(), 
+            /* insertBefore= */ &I
+          );
+    }
     setDebugLoc(ci,I);
     return true;
   }

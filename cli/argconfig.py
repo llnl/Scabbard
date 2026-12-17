@@ -182,15 +182,22 @@ RunArgParser.add_argument('--stderr','-e',
               "Scabbard RTL writes status updates and error messages to this pipe."
     )
 RunArgParser.add_argument('--report-uninitialized-reads','-u',
-        nargs=0,
-        default=None,
+        action='store_true',
+        dest="report_uninitialized_reads",
         required=False,
         help= "Report reads from uninitialized memory. "
               "(NOTE: This is a new feature and may not be fully supported yet.  Use at your own risk.)"
     )
-RunArgParser.add_argument('--verbose','-v',
-        nargs=0,
-        default=None,
+RunArgParser.add_argument('--report-atomic-conflicts','-a',
+        action='store_true',
+        dest="report_atomic_conflicts",
+        required=False,
+        help= "Report possible data races that occur in conjunction with atomic operations. "
+              "(NOTE: atomics are always order valid but can be used incorrectly causing data race like bugs)"
+    )
+RunArgParser.add_argument('--verbose-updates','-v',"--verbose",
+        action='store_true',
+        dest="verbose_updates",
         required=False,
         help= "Enable verbose reporting of the number of data points read from the device every time, "
               "not just when there is a loss of data points."

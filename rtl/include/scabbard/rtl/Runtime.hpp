@@ -18,6 +18,7 @@
 #include <scabbard/TraceData.hpp>
 #include <scabbard/rtl/Pool.hpp>
 #include <scabbard/rtl/StateMachine.hpp>
+#include <scabbard/rtl/Config.hpp>
 
 #include <hip/hip_ext.h>
 #include <hip/hip_runtime.h>
@@ -31,7 +32,6 @@
 #include <memory>
 #include <atomic>
 #include <thread>
-#include <chrono>
 #include <cinttypes>
 
 
@@ -88,19 +88,11 @@ namespace scabbard {
       /// @brief way to get worker to stop so it can be joined latter
       std::atomic<bool> run_worker = false;
 
-      /// @brief delay between processes of the various buffers
-      std::chrono::high_resolution_clock::duration delay = std::chrono::milliseconds(2u);
-
       /// @brief where we store an manage metadata about where data comes from
       // MetadataStore metadata;
 
-      /// @brief if true, the runtime will report on the number of data points read from the device every time,
-      ///        not just when there is a loss of data points. 
-      /// @note This is useful for debugging and understanding the behavior of the runtime.
-      bool DoVerboseUpdates = false;
-
-      /// @brief the options for the report writer
-      ReportOptions report_options;
+      /// @brief the options for the runtime
+      ConfigOptions ConfigOpts;
       
       
     public:
@@ -156,8 +148,7 @@ namespace scabbard {
        *                            chunks.
        */
       __host__
-      void initialize(std::size_t max_cached_chunks, bool verbose_reporting=false, 
-                      const ReportOptions& report_options_ = ReportOptions());
+      void initialize(const ConfigOptions& CO);
 
       /**
        * @brief Produce a report to the global `SCAB_SOUT` with the results produced by the 
