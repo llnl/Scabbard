@@ -27,19 +27,31 @@ endif()
 # set(ENV{SABBARD_PATH} ${SCABBARD_PATH})
 
 option(ENABLE_SCABBARD "instrument specified targets with scabbard" On)
-option(SCABBARD_USE_COMPRESSION "was compression enabled in your scabbard build?" @SCABBARD_USE_COMPRESSION@)
 
-if(SCABBARD_USE_COMPRESSION)
-list(APPEND SCABBARD_ZLIB_LINK_OPTIONS @SCABBARD_ZLIB_LIBRARIES@ @SCABBARD_LINK_ZLIB@)
-else()
-set(SCABBARD_ZLIB_LINK_OPTIONS "")
-endif()
 
+function(scabbard_configure_target_recipe_for_the_targets_default_stream_behavior target)
+    get_target_property(CURRENT_FLAGS ${target} COMPILE_OPTIONS)
+    if("--fgpu-default-stream" IN_LIST CURRENT_FLAGS OR "-fgpu-default-stream" IN_LIST CURRENT_FLAGS)
+        if ("per-thread" IN_LIST CURRENT_FLAGS)
+            target_compile_definitions(${target} PUBLIC -D__SCABBARD_HIP_DEFAULT_STREAM__=2u)
+            target_link_options(${target} PUBLIC -ldefaultStream.pt)
+        else()
+            target_compile_definitions(${target} PUBLIC -D__SCABBARD_HIP_DEFAULT_STREAM__=1u)
+            target_link_options(${target} PUBLIC -ldefaultStream.leg)
+        endif()
+    elseif("--fgpu-default-stream=per-thread" IN_LIST CURRENT_FLAGS OR "-fgpu-default-stream=per-thread" IN_LIST CURRENT_FLAGS)
+        target_compile_definitions(${target} PUBLIC -D__SCABBARD_HIP_DEFAULT_STREAM__=2u)
+        target_link_options(${target} PUBLIC -ldefaultStream.pt)
+    else()
+        target_compile_definitions(${target} PUBLIC -D__SCABBARD_HIP_DEFAULT_STREAM__=1u)
+        target_link_options(${target} PUBLIC -ldefaultStream.leg)
+    endif()
+endfunction()
 
 function(scabbard_instrument_target target)
     # set(test_var "test_var")
     # message("[scabbard:DBG] test_var='${test_var}' and target='${target}' and ARGV0='${ARGV0}' and ARGC='${ARGC}' and ARGN='${ARGN}'")
-    if(ENABLE_SCABBARD)
+    if(ENABLE_SCABBARD AND NOT target MATCHES "__scabbard_hip_default_stream_helper")
         get_target_property(target_type ${target} TYPE)
         # message(NOTICE "[scabbard:DBG] target_type='${target_type}'")
         if(target_type MATCHES "MODULE_LIBRARY|SHARED_LIBRARY|EXECUTABLE")
@@ -49,10 +61,9 @@ function(scabbard_instrument_target target)
                 # --offload-new-driver # -Wl,--offload-new-driver -Xoffload-linker "--offload-new-driver" -Xclang "--offload-new-driver"
                 -fgpu-rdc
                 -foffload-lto=full
-                -Wl,--load-pass-plugin=${SCABBARD_PATH}/libinstr.so 
-                -Xoffload-linker "--load-pass-plugin=${SCABBARD_PATH}/libinstr.so" 
-                ${SCABBARD_ZLIB_LINK_OPTIONS}
-                -L${SCABBARD_PATH} -ltrace -ltrace.device -lpthread
+                # -Wl,--load-pass-plugin=${SCABBARD_PATH}/libinstr.so #until AMD fixes the toolchain host instr moved to compile time.
+                -Xoffload-linker "--load-pass-plugin=${SCABBARD_PATH}/libinstr.so"
+                -L${SCABBARD_PATH} -lrtl -lrtl.device -lpthread
                 )
             target_compile_options(${target} 
                 PUBLIC 
@@ -64,7 +75,7 @@ function(scabbard_instrument_target target)
             message(NOTICE "[scabbard:NOTE] enabling GPU-RDC and LTO for '${target_type}' lib: '${target}'")
             target_compile_options(${target} 
                 PUBLIC 
-                -g -fgpu-rdc -foffload-lto=full
+                -g -fgpu-rdc -foffload-lto=full -flto=full
                 -fpass-plugin=${SCABBARD_PATH}/libinstr.so) # debug info always required for scabbard
             target_link_options(${target} PUBLIC -g -fgpu-rdc -foffload-lto=full) # debug info always required for scabbard
         elseif(NOT DEFINED SCABBARD_SUPPRESS_TYPE_WARN)
@@ -72,6 +83,21 @@ function(scabbard_instrument_target target)
                            "[scabbard:NOTE]  If this target is a custom target meant to build a hip/c/c++ object try adding the\n"
                            "[scabbard:NOTE]  following flags to the build command to manually add the scabbard instrumentation passes:\n"
                            "[scabbard:NOTE]    -g -flto -fgpu-rdc -foffload-lto=full -fpass-plugin=${SCABBARD_PATH}/libinstr.so -Xoffload-linker --load-pass-plugin=\${SCABBARD_PATH}/libinstr.so -L\${SCABBARD_PATH} -ltrace -ltrace.device -lpthread ${SCABBARD_ZLIB_LINK_OPTIONS}")
+        endif()
+        if (target_type MATCHES "EXECUTABLE")
+            scabbard_configure_target_recipe_for_the_targets_default_stream_behavior(${target})
+            # target_compile_options(${target} PRIVATE ${SCABBARD_HIP_DEFAULT_STREAM})
+            # file(COPY_FILE "${SCABBARD_PATH}/default_stream_helper.c" "${CMAKE_BINARY_DIR}/default_stream_helper.c" 
+            #     ONLY_IF_DIFFERENT)
+            # target_sources(${target} PUBLIC "${CMAKE_BINARY_DIR}/default_stream_helper.c")
+            # get_target_property(target_srcs ${target} SOURCES)
+            # list(GET target_srcs 0 target_first_src)
+            # get_source_file_property(target_lang ${target_first_src} LANGUAGE)
+            # set_source_files_properties("${CMAKE_BINARY_DIR}/default_stream_helper.c" 
+            #         PROPERTIES 
+            #         LANGUAGE ${target_lang}
+            #         HEADER_FILE_ONLY FALSE)
+            # message(NOTICE "[scabbard:NOTE] '${target}' had the default stream helper added to its list of source files.")
         endif()
     endif()
 endfunction()

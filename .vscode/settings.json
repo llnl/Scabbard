@@ -131,25 +131,32 @@
         "__availability": "cpp"
     },
     "cSpell.words": [
+        "Allocas",
         "amdgcn",
+        "amdhip",
         "AMDHSA",
         "argconfig",
         "ASYNCQUEUE",
         "atomicrmw",
         "Bitcode",
+        "CESO",
         "DESYNC",
         "dpid",
         "endregion",
         "endswith",
         "hipcc",
+        "implicitarg",
         "INCLUDEDIR",
-        "Instramentable",
         "instrs",
+        "Instrumentable",
         "instrumenter",
+        "Instrumenters",
         "LIBTRACE",
         "LLNL's",
         "Malloc",
         "Memcpy",
+        "ockl",
+        "ptrc",
         "ROCM",
         "startswith",
         "syncthreads",
@@ -159,6 +166,7 @@
         "uninstrumented",
         "Unqual",
         "UREG",
-        "verif"
+        "verif",
+        "Xchgs"
     ]
 }

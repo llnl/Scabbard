@@ -11,61 +11,47 @@
 
 #pragma once
 
-#include <nlohmann/json.hpp>
-
 #include <cstdint>
 #include <ostream>
-#include <sstream>
-#include <bitset>
 
 
 namespace scabbard {
-namespace instr {
-
-  enum ModuleType { HOST=0, DEVICE=1, UNKNOWN_MODULE=-1 };
-
-  NLOHMANN_JSON_SERIALIZE_ENUM( ModuleType, {
-      {ModuleType::HOST, "HOST"},
-      {ModuleType::DEVICE, "DEVICE"},
-      {ModuleType::UNKNOWN_MODULE, "<UNKNOWN_MODULE_TYPE>"}
-  })
-
-  inline std::string to_string(const ModuleType& MOD_TY);
-
-} //?namespace instr
-
-std::ostream& operator << (std::ostream& out, const instr::ModuleType& modTy) noexcept;
 
    /**
     * @brief ENUM BYTE MAP\n
-    *   \code{.txt}
+    *   ```.txt
     *     0b_0000_0000_0000_0000
-    *        ^^^^ ^^^  ^^^^ ^^^^
-    *        |||| |||  |||| |||L Runtime Conditional
-    *        |||| |||  |||| ||L Optional data used
-    *        |||| |||  |||| |L Instr in DEVICE (GPU) module
-    *        |||| |||  |||| L Instr in HOST (CPU) module
-    *        |||| |||  |||L Instr as ALLOCATE
-    *        |||| |||  ||L Instr as READ
-    *        |||| |||  |L Instr as FREE
-    *        |||| |||  L Instr as WRITE
-    *        |||| ||L Instr as ATOMIC
-    *        |||| |L Is a DeSync/kernel Launch event
-    *        |||| L Instr as MANAGED
-    *        |||L Is in DEVICE HEAP memory
-    *        ||L Is in UNKNOWN memory
-    *        |L Is in HOST HEAP memory
-    *        L Is a sync event
-    *   \endcode
+    *        ^^^^ ^^^^ ^^^^ ^^^^
+    *        |||| |||| |||| |||L Runtime Conditional
+    *        |||| |||| |||| ||L Optional data used
+    *        |||| |||| |||| |L Instr-ed in DEVICE (GPU) module
+    *        |||| |||| |||| L Instr-ed in HOST (CPU) module
+    *        |||| |||| |||L Instr as ALLOCATE event
+    *        |||| |||| ||L Instr as READ event
+    *        |||| |||| |L Instr as FREE event
+    *        |||| |||| L Instr as WRITE event
+    *        |||| |||L Instr as SYNC event
+    *        |||| ||L Instr as a DeSYNC/Kernel-Launch event
+    *        |||| |L Is an ATOMIC operation
+    *        |||| L Ptr is in a UNKNOWN memory heap
+    *        |||L Ptr is in a MANAGED MEM heap
+    *        ||L Ptr is in DEVICE HEAP memory
+    *        |L Ptr is in (registered) HOST HEAP memory
+    *        L Operation performed ASYNC
+    *   ```
     */
   enum InstrData : std::uint16_t {
     // This inst should never be instrumented (no chance of being of interest in traces)
     NEVER                 = 0,
     NO                    = 0, // just a useful duplicate of NEVER
+    NONE                  = 0, // just a useful duplicate of NEVER
+    LOCAL                 = 0, // we don't want to instrument if mem is confirmed scope/block Local
     // This might be of interest, but we can only know after a runtime conditional is run.
     _RUNTIME_CONDITIONAL  = 1<<0,  // Note: conditional is only valid for HOST/CPU
     // This is used to indicate that the trace data's optional data slot is used
     _OPT_USED             = 1<<1,
+    _OPT_DATA             = 1<<1,
+    _OPT_DATA_USED        = 1<<1,
     // This inst should always be instrumented (no chance of NOT being of interest in traces) 
     ALWAYS                = (1<<2)|(1<<3),
     // If this is on the GPU/Device it should be instrumented
@@ -76,30 +62,38 @@ std::ostream& operator << (std::ostream& out, const instr::ModuleType& modTy) no
     ON_CPU                = 1<<3,
     //
     ALLOCATE              = 1<<4,
+    ALLOCATE_EVENT        = 1<<4,
     //
     READ                  = 1<<5,
+    READ_EVENT            = 1<<5,
     //
     FREE                  = 1<<6,
+    FREE_EVENT            = 1<<6,
     //
     WRITE                 = 1<<7,
-    // this memory should be treated as atomic
-    ATOMIC_MEM            = 1<<9,
+    WRITE_EVENT           = 1<<7,
+    //
+    SYNC                  = 1<<8,
+    SYNC_EVENT            = 1<<8,
     //
     LAUNCH_EVENT          = 1<<10,
     DESYNC_EVENT          = 1<<10,
+    // this memory should be treated as atomic
+    ATOMIC                = 1<<9,
     // 
-    MANAGED_MEM           = 1<<11,
+    UNKNOWN_HEAP          = 1<<11,
     //
-    DEVICE_HEAP           = 1<<12,
+    MANAGED_MEM           = 1<<12,
     //
-    UNKNOWN_HEAP          = 1<<13,
+    DEVICE_HEAP           = 1<<13,
     //
     HOST_HEAP             = 1<<14,
     //
-    SYNC_EVENT            = 1<<15
+    ASYNC_OPERATION       = 1<<15,
+    ASYNC                 = 1<<15
   };
 
-  inline InstrData operator | (InstrData l, InstrData r) 
+  inline constexpr InstrData operator | (const InstrData l, const InstrData r) 
   {
     return (InstrData)(static_cast<std::uint16_t>(l) | static_cast<std::uint16_t>(r));
   }
@@ -107,7 +101,7 @@ std::ostream& operator << (std::ostream& out, const instr::ModuleType& modTy) no
   {
     return (l = (InstrData)(static_cast<std::uint16_t>(l) | static_cast<std::uint16_t>(r)));
   }
-  inline InstrData operator & (InstrData l, InstrData r) 
+  inline constexpr InstrData operator & (const InstrData l, const InstrData r) 
   {
     return (InstrData)(static_cast<std::uint16_t>(l) & static_cast<std::uint16_t>(r));
   }
@@ -115,7 +109,56 @@ std::ostream& operator << (std::ostream& out, const instr::ModuleType& modTy) no
   {
     return (l = (InstrData)(static_cast<std::uint16_t>(l) & static_cast<std::uint16_t>(r)));
   }
+  inline constexpr InstrData operator ^ (const InstrData l, const InstrData r) 
+  {
+    return (InstrData)(static_cast<std::uint16_t>(l) ^ static_cast<std::uint16_t>(r));
+  }
+  inline InstrData& operator ^= (InstrData& l, InstrData r) 
+  {
+    return (l = (InstrData)(static_cast<std::uint16_t>(l) ^ static_cast<std::uint16_t>(r)));
+  }
+  inline constexpr InstrData operator ~ (const InstrData d) 
+  {
+    return (InstrData)(~(static_cast<std::uint16_t>(d)));
+  }
+  // inline bool operator < (const InstrData l, const InstrData r) 
+  // {
+  //   return static_cast<std::uint16_t>(l) < static_cast<std::uint16_t>(r);
+  // }
+  // inline bool operator <= (InstrData& l, InstrData r) 
+  // {
+  //   return static_cast<std::uint16_t>(l) <= static_cast<std::uint16_t>(r);
+  // }
+  // inline bool operator > (const InstrData l, const InstrData r) 
+  // {
+  //   return static_cast<std::uint16_t>(l) > static_cast<std::uint16_t>(r);
+  // }
+  // inline bool operator >= (InstrData& l, InstrData r) 
+  // {
+  //   return static_cast<std::uint16_t>(l) >= static_cast<std::uint16_t>(r);
+  // }
 
   std::ostream& operator << (std::ostream& out, const InstrData& data) noexcept;
+  // {
+  //   std::bitset<16u> bs(data);
+  //   return (out << std::string((data & InstrData::_RUNTIME_CONDITIONAL) ? "RT_COND, " : "")
+  //        << std::string((data & InstrData::ON_DEVICE) ? "ON_DEVICE, " : "")
+  //        << std::string((data & InstrData::ON_HOST) ? "ON_HOST, " : "")
+  //        << std::string((data & InstrData::UNKNOWN_HEAP) ? "UNKNOWN_HEAP, " : "")
+  //        << std::string((data & InstrData::DEVICE_HEAP) ? "DEVICE_HEAP, " : "")
+  //        << std::string((data & InstrData::HOST_HEAP) ? "HOST_HEAP, " : "")
+  //        << std::string((data & InstrData::ATOMIC) ? "ATOMIC, " : "")
+  //        << std::string((data & InstrData::MANAGED_MEM) ? "MANAGED_MEM, " : "")
+  //        << std::string((data & InstrData::READ) ? "READ, " : "")
+  //        << std::string((data & InstrData::WRITE) ? "WRITE, " : "")
+  //        << std::string((data & InstrData::ALLOCATE) ? "ALLOCATE, " : "")
+  //        << std::string((data & InstrData::FREE) ? "FREE, " : "")
+  //        << std::string((data & InstrData::LAUNCH_EVENT) ? "KERNEL_LAUNCH, " : "")
+  //        << std::string((data & InstrData::SYNC_EVENT) ? "SYNC_EVENT, " : "")
+  //        << std::string((data & InstrData::FREE) ? "FREE, " : "")
+  //        << std::string((data & InstrData::_OPT_USED) ? "OPT_DATA, " : "")
+  //        << std::string((data & InstrData::ASYNC) ? "ASYNC_OP, " : "")
+  //        << "(0b" << bs << ")");
+  // }
 
 } //?namespace scabbard

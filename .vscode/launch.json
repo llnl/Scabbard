@@ -5,6 +5,267 @@
     "version": "0.2.0",
     "configurations": [
         {
+            "name": "(gdb) Launch all GTests",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/scabbard/test_all_gtests",
+            "args": [],
+            "stopAtEntry": false,
+            "cwd": "${fileDirname}",
+            "environment": [{"name": "SCABBARD_PATH","value": "${workspaceFolder}/build/scababrd"},],
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "setupCommands": [
+                {
+                    "description": "Enable pretty-printing for gdb",
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                },
+                {
+                    "description": "Set Disassembly Flavor to Intel",
+                    "text": "-gdb-set disassembly-flavor intel",
+                    "ignoreFailures": true
+                }
+            ],
+            "preLaunchTask": "[CMake] build test_all_gtests"
+        },
+        {
+            "name": "(gdb) Launch all GTests (pt)",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/scabbard/test_all_gtests_pt",
+            "args": [],
+            "stopAtEntry": false,
+            "cwd": "${fileDirname}",
+            "environment": [{"name": "SCABBARD_PATH","value": "${workspaceFolder}/build/scababrd"},],
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "setupCommands": [
+                {
+                    "description": "Enable pretty-printing for gdb",
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                },
+                {
+                    "description": "Set Disassembly Flavor to Intel",
+                    "text": "-gdb-set disassembly-flavor intel",
+                    "ignoreFailures": true
+                }
+            ],
+            "preLaunchTask": "[CMake] build test_all_gtests_pt"
+        },
+        {
+            "name": "(gdb) Launch test_sm GTest",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/scabbard/test_sm",
+            "args": [],
+            "stopAtEntry": false,
+            "cwd": "${fileDirname}",
+            "environment": [{"name": "SCABBARD_PATH","value": "${workspaceFolder}/build/scababrd"},],
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "setupCommands": [
+                {
+                    "description": "Enable pretty-printing for gdb",
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                },
+                {
+                    "description": "Set Disassembly Flavor to Intel",
+                    "text": "-gdb-set disassembly-flavor intel",
+                    "ignoreFailures": true
+                }
+            ],
+            "preLaunchTask": "[CMake] build test_sm"
+        },
+        {
+            "name": "(gdb) Launch test_sm_scenarios GTest",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/scabbard/test_sm_scenarios",
+            // "args": ["--gtest_filter=SM_Tests.per_thread_default_stream_sync_by_other_thread_does_not_protect"],
+            "stopAtEntry": false,
+            "cwd": "${fileDirname}",
+            "environment": [{"name": "SCABBARD_PATH","value": "${workspaceFolder}/build/scababrd"},],
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "setupCommands": [
+                {
+                    "description": "Enable pretty-printing for gdb",
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                },
+                {
+                    "description": "Set Disassembly Flavor to Intel",
+                    "text": "-gdb-set disassembly-flavor intel",
+                    "ignoreFailures": true
+                }
+            ],
+            "preLaunchTask": "[CMake] build test_sm_scenarios"
+        },
+        {
+            "name": "(gdb) Launch test_sm_scenarios_pt GTest",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/scabbard/test_sm_scenarios_pt",
+            // "args": ["--gtest_filter=SM_Tests.per_thread_default_stream_sync_by_other_thread_does_not_protect"],
+            "stopAtEntry": false,
+            "cwd": "${fileDirname}",
+            "environment": [{"name": "SCABBARD_PATH","value": "${workspaceFolder}/build/scababrd"},],
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "setupCommands": [
+                {
+                    "description": "Enable pretty-printing for gdb",
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                },
+                {
+                    "description": "Set Disassembly Flavor to Intel",
+                    "text": "-gdb-set disassembly-flavor intel",
+                    "ignoreFailures": true
+                }
+            ],
+            "preLaunchTask": "[CMake] build test_sm_scenarios_pt"
+        },
+        {
+            "name": "(gdb) Launch test_sm_stress GTest",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/scabbard/test_sm_stress",
+            // "args": ["--gtest_filter=SM_Stress.double_buffered_streaming_default_plus_explicit_clean"],
+            "stopAtEntry": false,
+            "cwd": "${fileDirname}",
+            "environment": [{"name": "SCABBARD_PATH","value": "${workspaceFolder}/build/scababrd"},],
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "setupCommands": [
+                {
+                    "description": "Enable pretty-printing for gdb",
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                },
+                {
+                    "description": "Set Disassembly Flavor to Intel",
+                    "text": "-gdb-set disassembly-flavor intel",
+                    "ignoreFailures": true
+                }
+            ],
+            "preLaunchTask": "[CMake] build test_sm_stress"
+        },
+        {
+            "name": "(gdb) Launch test_sm_stress_pt GTest",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/scabbard/test_sm_stress_pt",
+            // "args": ["--gtest_filter=SM_Stress.reduction_block_partials_clean"],
+            "stopAtEntry": false,
+            "cwd": "${fileDirname}",
+            "environment": [{"name": "SCABBARD_PATH","value": "${workspaceFolder}/build/scababrd"},],
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "setupCommands": [
+                {
+                    "description": "Enable pretty-printing for gdb",
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                },
+                {
+                    "description": "Set Disassembly Flavor to Intel",
+                    "text": "-gdb-set disassembly-flavor intel",
+                    "ignoreFailures": true
+                }
+            ],
+            "preLaunchTask": "[CMake] build test_sm_stress_pt"
+        },
+        {
+            "name": "(gdb) Launch current single file test (run_x)",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${fileDirname}/${fileBasenameNoExtension}.instr.out",
+            // "args": ["--gtest_filter=SM_Stress.reduction_block_partials_clean"],
+            "stopAtEntry": true,
+            "cwd": "${fileDirname}",
+            "miDebuggerPath": "/opt/rocm-6.4.2/bin/rocgdb",
+            "environment": [
+                {"name":"SCABBARD_PATH","value":"${workspaceFolder}/build/scababrd"},
+                {"name":"ROCM_PATH","value":"/opt/rocm-6.4.2"}
+            ],
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "setupCommands": [
+                {
+                    "description": "Enable pretty-printing for gdb",
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                },
+                {
+                    "description": "Set Disassembly Flavor to Intel",
+                    "text": "-gdb-set disassembly-flavor intel",
+                    "ignoreFailures": true
+                }
+            ]
+        },
+        {
+            "name": "(gdb) Launch nbody test",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/test/instr/nbody/build/nbody",
+            "args": [],
+            "stopAtEntry": false, //true,
+            "cwd": "${workspaceFolder}/test/instr/nbody/build",
+            "miDebuggerPath": "/opt/rocm-6.4.2/bin/rocgdb",
+            "environment": [
+                {"name":"SCABBARD_PATH","value":"${workspaceFolder}/build/scababrd"},
+                {"name":"SCABBARD_DEVICE_BUFFER_SIZE","value":"131072"},
+                {"name":"ROCM_PATH","value":"/opt/rocm-6.4.2"}
+            ],
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "setupCommands": [
+                {
+                    "description": "Enable pretty-printing for gdb",
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                },
+                {
+                    "description": "Set Disassembly Flavor to Intel",
+                    "text": "-gdb-set disassembly-flavor intel",
+                    "ignoreFailures": true
+                }
+            ]
+        },
+        {
+            "name": "(gdb) Launch graph test",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/test/instr/graph/build/graph",
+            "args": ["1"],
+            "stopAtEntry": false, //true,
+            "cwd": "${workspaceFolder}/test/instr/graph/build",
+            "miDebuggerPath": "/opt/rocm-6.4.2/bin/rocgdb",
+            "environment": [
+                {"name":"SCABBARD_PATH","value":"${workspaceFolder}/build/scababrd"},
+                {"name":"SCABBARD_DEVICE_BUFFER_SIZE","value":"131072"},
+                {"name":"ROCM_PATH","value":"/opt/rocm-6.4.2"}
+            ],
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "setupCommands": [
+                {
+                    "description": "Enable pretty-printing for gdb",
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                },
+                {
+                    "description": "Set Disassembly Flavor to Intel",
+                    "text": "-gdb-set disassembly-flavor intel",
+                    "ignoreFailures": true
+                }
+            ]
+        },
+        {
             "name": "Python Debugger: Synthetic Performace Test",
             "type": "debugpy",
             "request": "launch",
@@ -15,6 +276,22 @@
                     "DEBUG":"true",
                     "PSEUDO_RUN":"true",
                 },
+            "console": "integratedTerminal"
+        },
+        {
+            "name": "PyDB: cli single file instr test",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/scabbard/scabbard.py",
+            "env": {
+                    "ROCM_PATH":"/opt/rocm-6.1.2",
+                    "SCABBARD_PATH":"${workspaceFolder}/build/scabbard",
+                    "DEBUG":"true",
+                    "PSEUDO_RUN":"true",
+                },
+            "args": ["instr", "hipcc", "-x", "hip", "--std=c++17", "-O2", 
+                    "-o${workspaceFolder}/test/device/def-race.instr.out",
+                    "${workspaceFolder}/test/device/def-race.cpp"],
             "console": "integratedTerminal"
         },
         {

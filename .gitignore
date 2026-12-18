@@ -38,6 +38,9 @@
 
 # LLNL flux files
 *.core
+gpucore.*
+**/gpucore.*
+**/vgcore.*
 
 # data stores
 *.zip
@@ -51,8 +54,6 @@
 !test/**/*.man.scabbard.meta
 *.ll
 !test/dev/*.ll
-*.bc
-!test/dev/*.bc
 
 # scabbard mertadata file
 *.meta
