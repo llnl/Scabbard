@@ -6,10 +6,45 @@
  * 
  *"""
  
-from argparse import ArgumentParser
+from argparse import ArgumentParser, SUPPRESS as SUPPRESS_ARG
 from typing import List
+from datetime import timedelta
+import re
 
 __all__ = ['ScabbardArgParser','parseScabbardArgs','printScabbardHelp']
+
+TIME_UNITS = {
+    'us': 'microseconds',
+    'µs': 'microseconds',  # Optional: supports the Greek micro symbol
+    'ms': 'milliseconds',
+    's': 'seconds',
+    'm': 'minutes',
+    'h': 'hours',
+    'd': 'days',
+    'w': 'weeks',
+}
+
+# Sort keys by length descending so multi-char units ('ms', 'us') match first
+UNIT_PATTERN = '|'.join(sorted(TIME_UNITS.keys(), key=len, reverse=True))
+TOKEN_REGEX = re.compile(rf'(\d+(?:\.\d+)?)({UNIT_PATTERN})')
+
+
+def parse_duration(value: str) -> timedelta:
+    cleaned = value.strip().lower()
+    matches = list(TOKEN_REGEX.finditer(cleaned))
+
+    # Verify the entire string consisted solely of valid number+unit pairs
+    if not matches or ''.join(m.group(0) for m in matches) != cleaned:
+        raise argparse.ArgumentTypeError(
+            f"Invalid duration '{value}'. Examples: '500ms', '250us', '10s',"
+            " '1h30m'."
+        )
+
+    total = timedelta()
+    for match in matches:
+        amount, unit = match.groups()
+        total += timedelta(**{TIME_UNITS[unit]: float(amount)})
+    return total
 
 ScabbardArgParser: ArgumentParser = ArgumentParser(
         prog="scabbard",
@@ -123,6 +158,7 @@ VerifArgParser.set_defaults(mode='verif')
 BuildArgParser.add_argument('--lmod-load','-lml',
         nargs=1,
         default=None,
+        dest="lmod_load",
         metavar='<str:LModModule>',
         required=False,
         help="LMod module(s) to load before running the commands."
@@ -132,6 +168,7 @@ BuildArgParser.add_argument('--lmod-load','-lml',
 InstrArgParser.add_argument('--lmod-load','-lml',
         nargs=1,
         default=None,
+        dest="lmod_load",
         metavar='<str:LModModule>',
         required=False,
         help="LMod module(s) to load before running the commands."
@@ -165,6 +202,18 @@ RunArgParser.add_argument('--pool-cache-len','-l',
               "[decrease if memory usage balloons; "
               "increase if runtime is more than 8x-10x slower than w/out Scabbard]"
     )
+RunArgParser.add_argument('--cycle-delay','-d',
+        nargs=1,
+        dest='cycle_delay',
+        type=parse_duration,
+        default=None,
+        metavar='<timedelta>',
+        required=False,
+        help= "The delay in specified unit that scabbard's work cycle will sleep between runs "
+              "(default: 2ms; min: 5µs; max: 2s). "
+              "Decreasing this MIGHT improve runtime. "
+              "[supported units: s-seconds, ms-milliseconds, us/µs-microseconds]"
+    )
 RunArgParser.add_argument('--stdout','-o',
         nargs=1,
         default=None,
@@ -188,19 +237,34 @@ RunArgParser.add_argument('--report-uninitialized-reads','-u',
         help= "Report reads from uninitialized memory. "
               "(NOTE: This is a new feature and may not be fully supported yet.  Use at your own risk.)"
     )
+RunArgParser.add_argument('--report-suppress-possible-races','-P',
+        action='store_true',
+        dest="report_suppress_possible_races",
+        required=False,
+        help= "Suppress the Report of the instances of DW->HR/HW->DR that occur without launch/syncs in between. "
+              "(NOTE: Useful when you use unsupported coding patterns to clear up the report.)"
+    )
+RunArgParser.add_argument('--report-suppress-unprotected-host-rw','-U',
+        action='store_true',
+        dest="report_suppress_unprotected_host_rw",
+        required=False,
+        help= "Suppress the Report of the instances of the host reading and writing to memory currently not in it's control. "
+              "(NOTE: Useful when you use unsupported coding patterns to clear up the report.)"
+    )
 RunArgParser.add_argument('--report-atomic-conflicts','-a',
         action='store_true',
         dest="report_atomic_conflicts",
         required=False,
-        help= "Report possible data races that occur in conjunction with atomic operations. "
-              "(NOTE: atomics are always order valid but can be used incorrectly causing data race like bugs)"
+        help= SUPPRESS_ARG
+            #   "Report possible data races that occur in conjunction with atomic operations. "
+            #   "(NOTE: atomics are always order valid but can be used incorrectly causing data race like bugs)"
     )
 RunArgParser.add_argument('--verbose-updates','-v',"--verbose",
         action='store_true',
         dest="verbose_updates",
         required=False,
-        help= "Enable verbose reporting of the number of data points read from the device every time, "
-              "not just when there is a loss of data points."
+        help="Enable verbose reporting of the number of data points read from the device every time, "
+             "not just when there is a loss of data points."
     )
 
 def parseScabbardArgs(argv:List[str]) -> tuple:
@@ -209,45 +273,5 @@ def parseScabbardArgs(argv:List[str]) -> tuple:
 
 def printScabbardHelp() -> None:
     ScabbardArgParser.print_help()
-
-# __all__ = ['ParsedArgs','parseArgs']
-
-
-# @dataclass(repr=True,eq=False,order=False,unsafe_hash=True)
-# class ParsedArgs:
-#     mode: str | None
-#     meta_file: Path | None
-#     trace_file: Path | None
-#     executable: Path | None
-#     args: List[str] | None
-
-
-# def _parseComplexModeArg(result:ParsedArgs, arg:str, argv: List[str]) -> None:
-#     path = shutil.which(arg)
-
-
-# def parseArgs(argv: List[str]) -> ParsedArgs:
-#     result: ParsedArgs = ParsedArgs(None,None,None,None,None)
-#     match str.lower(argv[1]):
-#         case 'build' | 'instrument' | 'instr' | 'compile' | 'comp' | 'i' | 'b' | 'c':
-#             result.mode = 'instr'
-#         case 'run' | 'launch' | 'trace' | 'r' | 'l' | 't':
-#             result.mode = 'run'
-#         case 'verify' | 'verif' | 'ver' | 'analyse' | 'analyze' | 'anal' | 'v' | 'a':
-#             result.mode = 'verif'
-#         case 'make' | 'clang' | 'clang++' | 'hipcc' | 'ninja' | 'cc' | 'cpp':
-#             result.mode = 'instr'
-#             tmp = shutil.which(argv[1])
-#             if tmp is not None:
-#                 result.executable = Path(tmp)
-#                 result.args = argv[2:] if len(argv)>=3 else None
-#                 return result
-#             else: 
-#                 raise ArgumentError('mode',f"could not identify `{argv[1]}` as a scabbard mode or valid executable!")
-#         case _:
-#             _parseComplexModeArg(result, argv[1], argv[2:] if len(argv)>=3 else list())
-    
-
- 
  
  

@@ -1,6 +1,14 @@
   Scabbard Dev Notes
 ====================================================================================================
 
+## Tests so far
+### Quicksilver:
+| test: | control | scabbard |
+|------:|:-------:|:--------:|
+| compile time | ... | 1m 24s |
+| runtime (allEscape.inp) | ... | 8m 6s |
+
+
 ### TODO
 - make sure that instrument is instrumenting correct events
   - original problem was check on results of `getPtrOrigin()` always resolving to `false` (`if (PO > NONE)`)

@@ -1683,6 +1683,8 @@ bool ScabbardHostPassHip::runImpl(Module& M, ModuleAnalysisManager& MAM) {
   SmallVector<std::pair<Function*,CallBase*>> Stubs;
   FunctionAnalysisManager& FAM = MAM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager();
   Function* LaunchFn = M.getFunction("hipLaunchKernel");
+  if (not LaunchFn)
+    return false;
   for (auto U : LaunchFn->users())
     if (auto* CB = dyn_cast<CallBase>(U)) {
       if (CB->getCalledFunction() != LaunchFn) continue;

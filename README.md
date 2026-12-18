@@ -78,12 +78,18 @@ Follow these 3 steps:
 >     ```sh
 >     export SCABBARD_PATH=<scabbard-path-value-from-table-above>
 >     ```
->  2. Add an alias for the scabbard interface/wrapper. _i.e._
+>  2. Add an alias for the scabbard cli interface. _i.e._
 >     ```sh
 >     alias scabbard=$SCABBARD_PATH/scabbard.py
 >     ```
 >     **NOTE:**
 >     using `scabbard --help` will provide basic instructions on how to use the scabbard interface
+>     > **What is the Scabbard CLI?**
+>     > Scabbard's instrumenter and runtime tools are always inside of other tools that have their
+>     > own CLI interfaces that we can't interact with to get config info into Scabbard's parts.
+>     > To get around this we have scabbard read info from the Environment variables,
+>     > and provide a python script that allows you to use a familiar CLI interface and help menu
+>     > to set them.  (see [Environment Variables](#environment-variables))
 
 <br/>
 
@@ -124,11 +130,11 @@ Use one of the following methods to configure and build your project with scabba
     mkdir build && cd build
     cmake ../
     ```
-    - ***NOTE:*** you can add a `-DENABLE_SCABBARD=<On/Off>` to enable or disable scabbard instrumentation at config time without having to go back to update your `CMakeLists.txt` files.
+    - _**NOTE:** you can add a `-DENABLE_SCABBARD=<On/Off>` to enable or disable scabbard instrumentation at config time without having to go back to update your `CMakeLists.txt` files._
  6. Use the scabbard interface tool in `build` mode to start your build and define the options scabbard needs at compile time to instrument your code.  (assumes you set the alias as described in [For Best Results](#for-best-results) section above)
     ```sh
     # example only (replace the meta-file path with whatever works for you)
-    scabbard build --meta-file=../<project-name>.scabbard.meta <build-cmd>
+    scabbard build <build-cmd>
     ```
  7. Let your build compile as normal (done with this step, continue to [step 2](#step-2-run-your-instrumented-executable)).
    
@@ -151,14 +157,14 @@ If you are using a different build system and have multiple build steps follow t
     ```
     -g -fgpu-rdc -foffload-lto=full -fpass-plugin=${SCABBARD_PATH}/libinstr.so
     ```
-    If you are using the `--fgpu-default-stream=per-thread` option you will need to also include this
+    <!-- If you are using the `--fgpu-default-stream=per-thread` option you will need to also include this
     ```
     -D__SCABBARD_HIP_DEFAULT_STREAM__=2u
     ```
     else you will need to include the following:
     ```
     -D__SCABBARD_HIP_DEFAULT_STREAM__=1u
-    ```
+    ``` -->
  5. Add the following flags to your link step.
     ```
     -fgpu-rdc -foffload-lto=full -Xoffload-linker "--load-pass-plugin=${SCABBARD_PATH}/libinstr.so" -L${SCABBARD_PATH} -lrtl -lrtl.device -lpthread
@@ -171,7 +177,13 @@ If you are using a different build system and have multiple build steps follow t
     ```
     -ldefaultStream.leg
     ```
- 6. Let your build compile as normal (done with this step, continue to [step 2](#step-2-run-your-instrumented-executable)).
+ 6. Build your project using the `scabbard build` tool
+    ```sh
+    scabbard build [opts] <build-cmd>
+    ```
+ 
+ 
+ (done with this step, continue to [step 2](#step-2-run-your-instrumented-executable)).
 
 
 
@@ -286,10 +298,55 @@ but can also just be one of the following patterns.
     ```
     We recommend always using the stream used by the kernel to consume the results from the device when using `hipHostFunc`s and `hipStreamCallback`s as Scabbard is fully aware of the orderings that result from the internal stream graph. 
  2. **Worker CPU thread curtailment:** similar to the above if the worker host/CPU threads dispatched after were instead launched with `std::thread` or some other third party library we would have the same issues with knowing that these threads,
-   are launched in an order that precludes them from ever existing before the relevant sync operations.
-   Unlike the above there are too many CPU host thread launch interfaces to reasonably support,
-   especially across languages, and operating systems.
-   So we have no plans to ever fully support this coding pattern.
+    are launched in an order that precludes them from ever existing before the relevant sync operations.
+    Unlike the above there are too many CPU host thread launch interfaces to reasonably support,
+    especially across languages, and operating systems.
+    So we have no plans to ever fully support this coding pattern.
+ 3. **Device Synchronization:** we do not keep track of calls to `hipDeviceSynchronize()` calls,
+    as Scabbard does not have a notion of multiple devices just streams.
+    So if you design for multi gpu systems assign a device to a stream and sync on the streams,
+    instead of the devices, and stop treating `hipDeviceSynchronize()` like it is the same as
+    `hipStreamSynchronize(0)` because it never has been and it is bad practice to do so even if you
+    don't intend to run your code on a machine with multiple GPUs.
+
+
+ Environment Variables
+-----------------------------------------------
+The Scabbard project uses environment variables at many levels to pass data in to it's many components
+that are part of larger codebases like hipcc/clang/llvm, cmake, and your project whatever it may be.
+To help you out here is a list of all of the Environment variables.
+
+### General
+| Name | Values | Description |
+|------|--------|------------------|
+| `ROCM_PATH` | `<dirpath>` | path to the ROCm install that you want to build Scabbard **and** your code with (Scabbard breaks if it isn't built with the same hipcc/clang it will be used with) |
+| `SCABBARD_PATH` | `<dirpath>` | path to the components that Scabbard uses, required to define to use Scabbard at all |
+
+### Instrumenter Tool
+| Name | Values | Description |
+|------|--------|------------------|
+| none | n/a | n/a |
+
+### Scabbard Runtime
+Define these before you use the instrumented executable of your code, or use the scabbard cli tool to do it for you (`scabbard run --help` for more info)
+| Name | Values | Description |
+|------|--------|------------------|
+| `SCABBARD_RTL_STDOUT` | `<filepath>` | path to a file that you would like Scabbard to output it's report to instead of stdout |
+| `SCABBARD_RTL_STDERR` | `<filepath>` | path to a file that you would like Scabbard to output it's updates and error messages to rather than stderr |
+| `SCABBARD_INSTRUMENTED_EXE_NAME` | `<string>` | a string to identify the report with usually the exe that is running, just a nicety to include in the report in case you batch run many applications with scabbard |
+| `SCABBARD_RTL_DEVICE_BUFFER_SIZE` | 4096<=`<u64>`<=2^64; default:2^16 | a number that is a power of 2, that will determine how many events can be stored in the per-kernel cycle buffer for the gpu.  If you get an error message saying data was lost restart and set to a higher value. |
+| `SCABBARD_RTL_VERBOSE_UPDATES` | `<bool>` | enable or disable getting progress reports from Scabbard rtl as your instrumented code runs. |
+| `SCABBARD_RTL_CYCLE_DELAY_us` | 5<=`<u64>`<=2e6; default:2e3 | the sleep time between cycles of Scabbard event processing cycle in microseconds. Decreasing might improve runtime for you. |
+| `SCABBARD_REPORT_UNINITIALIZED_READS` | `<bool>` | include in the report any reads from memory that Scabbard has not seen a write to (experimental) |
+| `SCABBARD_REPORT_ATOMIC_CONFLICTS` | `<bool>` | ***[Not yet implemented]*** Report races with atomic reads and writes. _(will be)_ useful for debugging issues that arise from poor use of atomic operations and variables |
+| `SCABBARD_REPORT_SUPPRESS_POSSIBLE_RACES` | `<bool>` | exclude from the report the possible races. useful for when you use unsupported coding patterns, and want to clean up the report. |
+| `SCABBARD_REPORT_SUPPRESS_UNPROTECTED_HRW` | `<bool>` | exclude from the report the detected instances of the host/CPU reading and writing to memory that Scabbard considers unprotected by a sync event.  useful when you are using unsupported coding patterns and want to clean up the report. |
+| `SCABBARD_REPORT_VERBOSE` | `<bool>` | ***[Not yet implemented]*** include all of the technical data that Scabbard has on each report item _(currently we don't support a reduced data output yet)_ |
+| `SCABBARD_RTL_MEM_CHUNK_CACHE_LEN` | 0<=`<u64>`<2^17; default:64 | The number of chunks the pool allocator will keep cached for reuse rather before deallocating extras. Increasing this can improve runtime if Scabbard is really slowing your program down, at the cost of increased memory usage. |
+| `SCABBARD_RTL_MEM_CHUNK_REFILL_LEN` | 0<=`<u64>`<2^9; default:4 | _**[advanced users only]** (must be a power of 2)_ the number of chunks the pool allocator will `mmap`/allocate when it needs more memory for the event/trace data.  Increasing this can reduce runtimes, but some values may conflict with the values of `SCABBARD_RTL_MEM_CHUNK_CACHE_LEN` and break the pool allocator |
+| `SCABBARD_RTL_MEM_USE_HUGE_PAGES` | `<bool>` | ***[advanced users only]*** enable/disable the use of huge pages with `mmap` |
+| `SCABBARD_RTL_MEM_UNMAP_ON_DESTROY` | `<bool>` | ***[advanced users only]*** skip using `munmap` and let the OS reclaim the pool allocators mem at process end. Can speed up runtimes on programs with fewer or more spread out memory events. |
+
 
 
  Getting Involved

@@ -20,6 +20,8 @@ namespace rtl {
 struct ReportOptions {
   bool report_uninitialized_reads = false;
   bool report_atomic_conflicts = false;
+  bool report_suppress_possible_races = false;
+  bool report_suppress_unprotected_HRW = false;
   bool report_verbose = false;
 };
 

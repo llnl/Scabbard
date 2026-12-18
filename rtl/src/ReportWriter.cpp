@@ -39,56 +39,70 @@ void print_report(const StateMachine::ResultList_t& results, const ReportOptions
     SCAB_SOUT << nl() << "NO ISSUES FOUND" << endl();
     return;
   }
+  auto print_report = [&](const StateMachine::Result& res, std::size_t count) -> void {
+    SCAB_SOUT << nl()
+              << "- {" << indent(4u) << nl()
+              << "RESULT: " << res.status << nl()
+              << "INFO: \"" << res.msg << '"' << nl()
+              << "OCCURRENCE COUNT: " << count << nl();
+    if (not res.second_td) 
+      SCAB_SOUT << "EVENT 1: " << indent(4u) << res.first_td << dedent(4u) << nl()
+                << "EVENT 2: null" << dedent(2u) << nl();
+    else if (res.first_td->time_stamp < res.second_td->time_stamp)
+      SCAB_SOUT << "EVENT 1: " << indent(4u) << res.first_td  << dedent(4u) << nl()
+                << "EVENT 2: " << indent(4u) << res.second_td << dedent(6u) << nl();
+    else
+      SCAB_SOUT << "EVENT 1: " << indent(4u) << res.second_td << dedent(4u) << nl()
+                << "EVENT 2: " << indent(4u) << res.first_td  << dedent(6u) << nl();
+    SCAB_SOUT << '}' << dedent(2u);
+  };
+
   size_t i = 0u;
-  for (auto res : results) { 
-    switch (res.first.status)
+  for (auto [res, count] : results) { 
+    switch (res.status)
     {
       case StateMachine::Result::Status::READ_UNINIT_D:
       case StateMachine::Result::Status::READ_UNINIT_H:
-        if (not options.report_uninitialized_reads) continue;
-      case StateMachine::Result::Status::RACE_DR_HW:
-      case StateMachine::Result::Status::RACE_HR_DW:
+        if (options.report_uninitialized_reads) 
+          print_report(res, count);
+        continue;
       case StateMachine::Result::Status::POS_RACE_DR_HW:
       case StateMachine::Result::Status::POS_RACE_HR_DW:
+        if (not options.report_suppress_possible_races)
+          print_report(res, count);
+        continue;
       case StateMachine::Result::Status::UNPROTECTED_HR:
       case StateMachine::Result::Status::UNPROTECTED_HW:
-        SCAB_SOUT << nl()
-                  << "- {" << indent(4u) << nl()
-                  << "RESULT: " << res.first.status << nl()
-                  << "INFO: \"" << res.first.msg << '"' << nl()
-                  << "OCCURRENCE COUNT: " << res.second << nl();
-        if (not res.first.second_td) 
-          SCAB_SOUT << "EVENT 1: " << indent(4u) << res.first.first_td << dedent(4u) << nl()
-                    << "EVENT 2: null" << dedent(2u) << nl();
-        else if (res.first.first_td->time_stamp < res.first.second_td->time_stamp)
-          SCAB_SOUT << "EVENT 1: " << indent(4u) << res.first.first_td  << dedent(4u) << nl()
-                    << "EVENT 2: " << indent(4u) << res.first.second_td << dedent(6u) << nl();
-        else
-          SCAB_SOUT << "EVENT 1: " << indent(4u) << res.first.second_td << dedent(4u) << nl()
-                    << "EVENT 2: " << indent(4u) << res.first.first_td  << dedent(6u) << nl();
-        SCAB_SOUT << '}' << dedent(2u);
-        break;
+        if (not options.report_suppress_unprotected_HRW)
+          print_report(res, count);
+        continue;
+      case StateMachine::Result::Status::RACE_DR_HW:
+      case StateMachine::Result::Status::RACE_HR_DW:
+        print_report(res, count);
+        continue;
 
       case StateMachine::Result::Status::GOOD:
-        SCAB_SOUT << nl() << "- NO data races were found :)" << endl(); 
-        continue;
+        SCAB_SOUT << nl() << "- NO data races were found :)" << endl();
+        SCAB_SOUT.reset();
+        SCAB_SOUT << '\n';
+        return;
 
       case StateMachine::Result::Status::INTERNAL_ERROR:
         SCAB_SOUT.setLogType("ERROR");
         SCAB_SOUT << nl() << "- {" << indent(4u)
-                  << nl() << "RESULT: " << res.first.status
-                  << nl() << "ERROR MSG: \"" << res.first.msg << '"'
-                  << nl() << "OCCURRENCE COUNT: " << res.second;
-        if (res.first.first_td) {
+                  << nl() << "RESULT: " << res.status
+                  << nl() << "ERROR MSG: \"" << res.msg << '"'
+                  << nl() << "OCCURRENCE COUNT: " << count;
+        if (res.first_td) {
           SCAB_SOUT << nl();
-          if (not res.first.second_td) 
-            SCAB_SOUT << "EVENT: " << indent(4u) << res.first.first_td << dedent(6u) << nl();
-          else if (res.first.first_td->time_stamp < res.first.second_td->time_stamp)
-            SCAB_SOUT << "EVENT 1: " << indent(4u) << res.first.first_td  << dedent(4u) << nl()
-                      << "EVENT 2: " << indent(4u) << res.first.second_td << dedent(6u) << nl();
+          if (not res.second_td) 
+            SCAB_SOUT << "EVENT: " << indent(4u) << res.first_td << dedent(6u) << nl();
+          else if (res.first_td->time_stamp < res.second_td->time_stamp)
+            SCAB_SOUT << "EVENT 1: " << indent(4u) << res.first_td  << dedent(4u) << nl()
+                      << "EVENT 2: " << indent(4u) << res.second_td << dedent(6u) << nl();
           else
-            SCAB_SOUT << "EVENT 1: " << indent(4u) << res.first.second_td << dedent(4u) << nl()
-                      << "EVENT 2: " << indent(4u) << res.first.first_td  << dedent(6u) << nl();
+            SCAB_SOUT << "EVENT 1: " << indent(4u) << res.second_td << dedent(4u) << nl()
+                      << "EVENT 2: " << indent(4u) << res.first_td  << dedent(6u) << nl();
         }
           // SCAB_SOUT << nl()
           //           << "EVENT 1: " << *res.first.first_td->metadata << nl()

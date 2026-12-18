@@ -57,7 +57,7 @@ std::optional<ConfigOptions> generateConfigFromEnv()
   if (EXE_NAME)
     CO.EXE_NAME = *EXE_NAME;
   
-  auto DeviceBufferSize = getUInt64FromEnv("SCABBARD_DEVICE_BUFFER_SIZE", 
+  auto DeviceBufferSize = getUInt64FromEnv("SCABBARD_RTL_DEVICE_BUFFER_SIZE", 
                                             CO.DeviceBufferSize, 4'096u, 4'294'967'296u, 2u, true);
   if (DeviceBufferSize)
     CO.DeviceBufferSize = *DeviceBufferSize;
@@ -67,10 +67,11 @@ std::optional<ConfigOptions> generateConfigFromEnv()
   CO.DoVerboseUpdates = getBoolFromEnv("SCABBARD_RTL_VERBOSE_UPDATES",
                                        CO.DoVerboseUpdates);
 
-  auto CycleDelay = getUInt64FromEnv("SCABBARD_RTL_CYCLE_DELAY", 
-                                            2ull, 0u, 500u);
+  auto CycleDelay = getUInt64FromEnv("SCABBARD_RTL_CYCLE_DELAY_us", 
+                                            CO.CycleDelay.count()/1'000u, // count gives ns we need µs
+                                            5u, 2'000'000u);
   if (CycleDelay)
-    CO.CycleDelay = std::chrono::milliseconds(*CycleDelay);
+    CO.CycleDelay = std::chrono::microseconds(*CycleDelay);
   else
     fail = true;
 
@@ -80,11 +81,15 @@ std::optional<ConfigOptions> generateConfigFromEnv()
                                                   CO.report_uninitialized_reads);
   CO.report_atomic_conflicts = getBoolFromEnv("SCABBARD_REPORT_ATOMIC_CONFLICTS", 
                                                   CO.report_atomic_conflicts);
+  CO.report_suppress_possible_races = getBoolFromEnv("SCABBARD_REPORT_SUPPRESS_POSSIBLE_RACES", 
+                                                      CO.report_suppress_possible_races);
+  CO.report_suppress_unprotected_HRW = getBoolFromEnv("SCABBARD_REPORT_SUPPRESS_UNPROTECTED_HRW", 
+                                                      CO.report_suppress_unprotected_HRW);
   CO.report_verbose = getBoolFromEnv("SCABBARD_REPORT_VERBOSE", 
                                       CO.report_verbose);
 
   // - Pool Options ---------------------------------
-  auto max_cached_chunks = getUInt64FromEnv("SCABBARD_RTL_MEM_CHUNK_LEN", 
+  auto max_cached_chunks = getUInt64FromEnv("SCABBARD_RTL_MEM_CHUNK_CACHE_LEN", 
                                              CO.max_cached_chunks, 0u, UINT16_MAX);
   if (max_cached_chunks)
     CO.max_cached_chunks = *max_cached_chunks;
@@ -98,11 +103,11 @@ std::optional<ConfigOptions> generateConfigFromEnv()
   else
     fail = true;
 
-  CO.use_huge_pages = getBoolFromEnv("SCABBARD_RTL_USE_HUGE_PAGES",
+  CO.use_huge_pages = getBoolFromEnv("SCABBARD_RTL_MEM_USE_HUGE_PAGES",
                                       CO.use_huge_pages);
-  CO.unmap_on_destroy = getBoolFromEnv("SCABBARD_RTL_UNMAP_ON_DESTROY",
+  CO.unmap_on_destroy = getBoolFromEnv("SCABBARD_RTL_MEM_UNMAP_ON_DESTROY",
                                        CO.unmap_on_destroy);
-  CO.debug_protect_freed = getBoolFromEnv("SCABBARD_RTL_DEBUG_PROTECT_FREED_POOL_ADDRESSES",
+  CO.debug_protect_freed = getBoolFromEnv("SCABBARD_RTL_MEM_DEBUG_PROTECT_FREED_POOL_ADDRESSES",
                                           CO.debug_protect_freed);
   
   if (fail)

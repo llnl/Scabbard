@@ -28,26 +28,45 @@ SCABBARD_PATH:str = os.environ['SCABBARD_PATH'] if 'SCABBARD_PATH' in os.environ
 INSTR_LIB:str = SCABBARD_PATH+"/libinstr.so"
 INTERCEPT_LIB:str = SCABBARD_PATH+"/intercept.so"
 
-ADDED_FLAGS: list = [
+ADDED_COMPILE_FLAGS: list = [
         '-Wno-unused-command-line-argument',                    # mute warnings about unnecessary cli flags
+        '-g',                                                   # required to get the location metadata
         f'-fpass-plugin={INSTR_LIB}',                           # load the pass plugin (during late opt) (requires adjustments to pass manager setup)
-        #f'-Wl,--load-pass-plugin={INSTR_LIB}',                  # load pass plugin for cpu module (during LTO)
+        '-fgpu-rdc',                                            # if we compile in single TU mode the LTO pass won't run on the device modules
+        # '-flto=full',                                           # ensure that LTO is run (will conflict if -fthin-lto or -fno-lto is used)
+        '-foffload-lto=full',                                   # enable LTO for the device
+    ]
+ADDED_LINK_FLAGS: list = [
+        '-Wno-unused-command-line-argument',                    # mute warnings about unnecessary cli flags
+        # f'-Wl,--load-pass-plugin={INSTR_LIB}',                  # load pass plugin for cpu module (during LTO)
         '-Xoffload-linker', f'--load-pass-plugin={INSTR_LIB}',  # load pass plugin for gpu module (during LTO)
         f'-L{SCABBARD_PATH}',                                   # point the linker to where scabbard's trace libraries are
         '-lrtl',                                                # the tracing code for the gpu that the instrumentation will call on
         '-lrtl.device',                                         # the tracing code for the gpu that the instrumentation will call on
         '-lpthread',                                            # required by scabbard's libtrace (link unix pthread library)
         '-fgpu-rdc',                                            # if we compile in single TU mode the LTO pass won't run on the device modules
-        #'-flto',                                                # ensure that LTO is run (will conflict if -fthin-lto or -fno-lto is used)
+        # '-flto=full',                                           # ensure that LTO is run (will conflict if -fthin-lto or -fno-lto is used)
         '-foffload-lto=full',                                   # enable LTO for the device
-        '-g',                                                   # required to get the location metadata
+        # NOTE: also need to link either -ldefaultStream.leg or -ldefaultStream.pt depending on if 
+        #       you use --fgpu-default-stream=per-thread or not.
     ]
+
+def lmod_load(scabbard_args, env:dict[str,str]) -> None:
+    if scabbard_args.lmod_load is not None and len(scabbard_args.lmod_load) > 0:
+            lmod_load_modules = ' '.join(x.strip(' ') for x in scabbard_args.lmod_load).strip(' ').strip('"').strip("'").strip(' ')
+            lmod_load_cmd = f"/usr/share/lmod/lmod/libexec/ml_cmd {lmod_load_modules}"
+            try:
+                #running this lmod load command and getting the updated env variable form it
+                cmdOutput = subprocess.run(lmod_load_cmd, shell=True, check=True, env=env) #, text=True,
+                                            # stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            except Exception as e:
+                raise Exception(lmod_load_cmd) from e
 
 def executeCommandWithFlags(argv: list[str], env: dict[str,str]) -> None:
     if "SCABBARD_PATH" not in env:
         env.update({"SCABBARD_PATH": SCABBARD_PATH})
     
-    def split_compilation(args: list[str]) -> tuple[list[str],list[str],list[str]]:
+    def split_compilation(args: list[str]) -> tuple[list[str],list[str]]:
         new_args = list()
         file_types: re.Pattern = re.compile(r"^.+\.(?:c{1,2}|cpp|cu|hip)$",flags=re.IGNORECASE)
         out_flag: re.Pattern = re.compile(r"""^--?o(?:utput=?|=)?(["'`][^"'`]+["'`]|\S+)?$""")
@@ -110,12 +129,13 @@ def executeCommandWithFlags(argv: list[str], env: dict[str,str]) -> None:
         dsh_comp.extend((f"-D__SCABBARD_HIP_DEFAULT_STREAM__={ds}u",f"-xhip",f"-std=c++17",'-c',
                          f"{SCABBARD_PATH}/default_stream_helper.c","-Wno-null-character", 
                          '-o', str(dsh_o_file)))
-        link_args.extend((str(dsh_o_file),str(main_o_file),'-o',str(out_file),"-Wno-null-character"))
+        link_args.extend((str(main_o_file),'-o',str(out_file),"-Wno-null-character",
+                          f"-ldefaultStream.{'pt' if ds==2 else 'leg'}"))
         # ==
-        main_comp[1:1] = ADDED_FLAGS
-        link_args[1:1] = ADDED_FLAGS
+        main_comp[1:1] = ADDED_COMPILE_FLAGS
+        link_args[1:1] = ADDED_LINK_FLAGS
         # ==
-        return (main_comp, dsh_comp, link_args)
+        return (main_comp, link_args)
     #?END fn split_compilation()
 
     prGreen('*** SCABBARD ***')
@@ -143,6 +163,7 @@ def executeCommandWithFlags(argv: list[str], env: dict[str,str]) -> None:
 
 def instr_mode(scabbard_args, args) -> None:
     env = dict(os.environ)
+    lmod_load(scabbard_args,env)
     # if ('lmod_load' in scabbard_args or "lmod-load" in scabbard_args or "--lmod-load" in scabbard_args) \
     #         and scabbard_args.lmod_load is not None and len(scabbard_args.lmod_load) > 0:
     #     lmod_load_modules = ' '.join(x.strip(' ') for x in scabbard_args.lmod_load).strip(' ').strip('"').strip("'").strip(' ')
@@ -159,17 +180,7 @@ def instr_mode(scabbard_args, args) -> None:
 def build_mode(scabbard_args, args) -> None:
     env = dict(os.environ)
     
-    if ('lmod_load' in scabbard_args or "lmod-load" in scabbard_args or "--lmod-load" in scabbard_args) \
-            and scabbard_args.lmod_load is not None and len(scabbard_args.lmod_load) > 0:
-        lmod_load_modules = ' '.join(x.strip(' ') for x in scabbard_args.lmod_load).strip(' ').strip('"').strip("'").strip(' ')
-        lmod_load_cmd = f"/usr/share/lmod/lmod/libexec/ml_cmd {lmod_load_modules}"
-        try:
-            #running this lmod load command and getting the updated env variable form it
-            cmdOutput = subprocess.run(lmod_load_cmd, shell=True, check=True, env=env) #, text=True,
-                                        # stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        except Exception as e:
-            raise Exception(lmod_load_cmd) from e
-        
+    lmod_load(scabbard_args, env)
     
     if len(args) < 1:
         prRed("[scabbard.build:ERR] No build command received")
@@ -186,21 +197,27 @@ def build_mode(scabbard_args, args) -> None:
         raise RuntimeError('Unexpected Error when running scabbard on a build command') from e
     
 
-def run_instrumented_exe_mode(scabbard_args, args) -> None:
+def run_instrumented_exe_mode(scab_args, args) -> None:
     env = dict(os.environ)
-    if scabbard_args.device_buffer_size is not None and len(scabbard_args.device_buffer_size) > 0:
-        env.update({'SCABBARD_DEVICE_BUFFER_SIZE':str(scabbard_args.device_buffer_size[0])})
-    if scabbard_args.pool_cache_len is not None and len(scabbard_args.pool_cache_len) > 0:
-        env.update({'SCABBARD_RTL_MEM_CHUNK_LEN':str(scabbard_args.pool_cache_len[0])})
-    if scabbard_args.stdout is not None and len(scabbard_args.stdout) > 0:
-        env.update({'SCABBARD_RTL_STDOUT':scabbard_args.stdout[0]})
-    if scabbard_args.stderr is not None and len(scabbard_args.stderr) > 0:
-        env.update({'SCABBARD_RTL_STDERR':scabbard_args.stderr[0]})
-    if scabbard_args.report_uninitialized_reads:
+    if scab_args.device_buffer_size is not None and len(scab_args.device_buffer_size) > 0:
+        env.update({'SCABBARD_RTL_DEVICE_BUFFER_SIZE':str(scab_args.device_buffer_size[0])})
+    if scab_args.pool_cache_len is not None and len(scab_args.pool_cache_len) > 0:
+        env.update({'SCABBARD_RTL_MEM_CHUNK_CACHE_LEN':str(scab_args.pool_cache_len[0])})
+    if scab_args.cycle_delay is not None:
+        env.update({'SCABBARD_RTL_CYCLE_DELAY_us':str(scab_args.cycle_delay.microseconds)})
+    if scab_args.stdout is not None and len(scab_args.stdout) > 0:
+        env.update({'SCABBARD_RTL_STDOUT':scab_args.stdout[0]})
+    if scab_args.stderr is not None and len(scab_args.stderr) > 0:
+        env.update({'SCABBARD_RTL_STDERR':scab_args.stderr[0]})
+    if scab_args.report_uninitialized_reads:
         env.update({'SCABBARD_REPORT_UNINITIALIZED_READS':"true"})
-    if scabbard_args.report_atomic_conflicts:
+    if scab_args.report_suppress_possible_races:
+        env.update({'SCABBARD_REPORT_SUPPRESS_POSSIBLE_RACES':"true"})
+    if scab_args.report_suppress_unprotected_host_rw:
+        env.update({'SCABBARD_REPORT_SUPPRESS_UNPROTECTED_HRW':"true"})
+    if scab_args.report_atomic_conflicts:
         env.update({'SCABBARD_REPORT_ATOMIC_CONFLICTS':"true"})
-    if scabbard_args.verbose_updates:
+    if scab_args.verbose_updates:
         env.update({'SCABBARD_RTL_VERBOSE_UPDATES':"true"})
     if len(args) < 1:
         prRed("[scabbard.run:ERR] provide a command to run a trace on (must eventually run an executable instrumented by scabbard)")
